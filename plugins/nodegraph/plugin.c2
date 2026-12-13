@@ -1,0 +1,1197 @@
+// nodegraph: C and C² code as a node graph (Replay's plugins/nodegraph, its first level: reading). The code stays
+// the truth: the graph is made from the file (editor/engine/codegraph.h), and made again when the file is saved.
+// The Code panel's Graph button opens its system here; any .c2, .c or .h file opens here too.
+// One node per statement; a function is a frame, its flow left to right (white wires, triangles on the headers): an
+// if's branches to its right (then on its row, else below), a loop's body under it (wired back to it). Variables are
+// coloured wires from where they're declared to where they're read (a parameter, or a name read often: no wire, as in
+// Replay). Pick a node: its code on the right; double-click it: the Code panel shows that line. Drag nodes to look
+// around them (not kept: the layout is the code's); right or middle drag pans, the wheel zooms; Fit: all of it.
+// Editing (Replay's next level, its first steps): the code is changed where it is and saved, and the graph made
+// again from it: a node's code (a compound's: its header), Earlier / Later (among the statements of its block),
+// Delete (the key: all the nodes picked; a loop or an if: with its body), Add after (a new statement, its indent).
+// A move that would put a declaration after a statement reading it is refused.
+// Rewiring: drag a statement's flow out (its header's triangle) onto another's flow in: that one moves to come
+// right after it (its lines, re-indented; into a loop or a branch too). A right click in a function: a statement
+// to add there (after the one to its left; its first, when none). Where you drag nodes is kept beside the file
+// (<file>.graph: offsets from the code's layout, by function and statement), so the code stays as it is.
+// Ctrl+Z / Ctrl+Y (as many as edits). Not while the Code panel has unsaved edits of the same file (save them first).
+// Annotations, in the code (codegraph.h): where nodes were dragged (//@node dx dy, with a colour, faded), a function
+// moved by its title bar (//@frame), comment boxes (a right click: //@comment; their bar moves them, their corner
+// sizes them), ties (Shift + right drag across wires: //@tie and the wires' via=). N changes: the states the graph
+// was made from; a click diffs one against the graph as it is. F9 (or Breakpoint): the world stops when it runs that
+// statement (a red dot); stopped, its node is outlined and the Code panel shows the line and its variables (F5 on,
+// F10 over, F11 into, Shift+F11 out).
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "vector.h"
+
+typedef struct wire { int kind, from, fk, to, tk; char input[32]; } wire;   // a wire drawn: flow (0) or a variable (1); pins' slots
+typedef struct tiepass { int tie, wire; float y; } tiepass;                    // (a wire through a tie, for its place in it)
+
+typedef struct ngdoc {
+    char path[1024];
+    char *src;                            // the text it's made from: the Code panel's (unsaved edits too), else the file's (ed_free)
+    int len, version;                     // (version: the Code panel's count of that text's changes)
+    cg_graph g;
+    bool built;
+    double mtime, checked;
+    ui2d_graph *gv;
+    ui2d_graph_view view;
+    bool framed, fit;                     // (fit: on the next frame, when the view's size is known)
+    int sel;                              // the node picked (-1: none)
+    float width;
+    char code[1024], add[512];            // the picked node's code, being edited; a statement to add after it
+    int code_for, code_pos;               // (the node code[] was filled from, at what pos)
+    char msg[200];
+    char **undo, **redo;                  // (vectors) the file's text before each edit, and after, undone
+    char **history;                       // (a vector) every text the graph was made from: the diffs'
+    int diff_with;                        // the history's state diffed against (-1: none)
+    cg_graph old;                         // (that state's graph)
+    bool old_built, show_changes;
+    int keep_pos;                         // (after an edit: the node there is picked again)
+    bool hover, alt, shift;
+    float *bx, *by;                       // (vectors) each node's place without its own //@node offset
+    bool menu;                            // the add menu (a right click in a function): there, after that node
+    ui2d_vec2 menu_px, menu_at;
+    int menu_after, menu_frame;
+    bool was_down;
+    int drag_kind, drag_i;                // a frame (1), a comment (2), a comment's corner (3), a tie (4) being dragged
+    int fn_moved;                         // a function's frame moved by its header node (dragged as a node), or -1
+    ui2d_vec2 drag_from;
+    float drag_a, drag_b;                 // (what it had: dx, dy or w, h)
+    int sel_comment, sel_tie;             // (-1: none)
+    char comment_title[64];
+    int comment_for;
+    bool tying;                           // a line being drawn across wires (Shift + right drag): a tie
+    ui2d_vec2 tie_a, tie_b;
+    wire *wires;                          // (a vector, each frame) the wires as drawn
+    tiepass *passes;                      // (a vector, each frame)
+    bool sizes_ok;
+} ngdoc;
+
+const char *files(void) { return "c2 c h"; }
+
+static char *copy_of(const char *s, int n) { char *c = malloc((size_t)n + 1); memcpy(c, s, (size_t)n); c[n] = 0; return c; }
+
+static void build(ngdoc *d) {
+    if (d->built) cg_free(&d->g);
+    if (d->src) ed_free(d->src);
+    d->src = ed_code_text(d->path, &d->len);
+    d->mtime = ed_file_time(d->path);
+    d->version = ed_code_version(d->path);
+    cg_metrics m;
+    cg_metrics_default(&m);
+    d->built = cg_build(&d->g, d->src ? d->src : "", d->src ? d->len : 0, &m);
+    if (d->sel >= d->g.nnodes) d->sel = -1;
+    if (d->sel_comment >= d->g.ncomments) d->sel_comment = -1;
+    if (d->sel_tie >= d->g.nties) d->sel_tie = -1;
+    vec_clear(d->bx); vec_clear(d->by);
+    for (int i = 0; i < d->g.nnodes; i++) { vec_push(d->bx, d->g.nodes[i].x - d->g.nodes[i].dx); vec_push(d->by, d->g.nodes[i].y - d->g.nodes[i].dy); }
+    if (d->src && (!vec_len(d->history) || strcmp(vec_last(d->history), d->src))) {   // (each text it's made from: the diffs')
+        vec_push(d->history, copy_of(d->src, d->len));
+        if (vec_len(d->history) > 64) { free(d->history[1]); vec_del(d->history, 1); if (d->diff_with > 1) d->diff_with--; else if (d->diff_with == 1) d->diff_with = -1; }   // (the first, as opened, kept)
+    }
+}
+
+void *open(const char *path) {
+    ngdoc *d = calloc(1, sizeof *d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    d->gv = ui2d_graph_new();
+    d->sel = d->sel_comment = d->sel_tie = d->diff_with = -1;
+    d->comment_for = -2;
+    d->sizes_ok = cg_sizeof(0) == (int)sizeof(cg_node) && cg_sizeof(1) == (int)sizeof(cg_frame) && cg_sizeof(2) == (int)sizeof(cg_comment) &&
+                  cg_sizeof(3) == (int)sizeof(cg_tie) && cg_sizeof(4) == (int)sizeof(cg_graph);
+    if (!d->sizes_ok) ed_log("nodegraph: the engine's code graph and this plugin's copy of it differ (editor/plugins.c's declarations)");
+    else build(d);
+    return d;
+}
+
+void close(void *p) {
+    ngdoc *d = p;
+    if (d->built) cg_free(&d->g);
+    if (d->old_built) cg_free(&d->old);
+    if (d->src) ed_free(d->src);
+    ui2d_graph_free(d->gv);
+    for (int i = 0; i < vec_len(d->undo); i++) free(d->undo[i]);
+    for (int i = 0; i < vec_len(d->redo); i++) free(d->redo[i]);
+    for (int i = 0; i < vec_len(d->history); i++) free(d->history[i]);
+    vec_free(d->undo); vec_free(d->redo); vec_free(d->history);
+    vec_free(d->bx); vec_free(d->by); vec_free(d->wires); vec_free(d->passes);
+    free(d);
+}
+
+bool save(void *p, const char *path) { ngdoc *d = p; return ed_code_save(d->path); }   // (the text is the Code panel's: saved there)
+
+static ui2d_color header_of(int kind) {
+    switch (kind) {
+    case CG_FUNC: return (ui2d_color){ 104, 72, 150, 255 };
+    case CG_IF: case CG_SWITCH: case CG_CASE: return (ui2d_color){ 150, 96, 46, 255 };
+    case CG_LOOP: return (ui2d_color){ 52, 118, 82, 255 };
+    case CG_RETURN: case CG_JUMP: case CG_LABEL: return (ui2d_color){ 140, 58, 64, 255 };
+    case CG_DECL: return (ui2d_color){ 50, 88, 140, 255 };
+    case CG_CALL: return (ui2d_color){ 40, 108, 118, 255 };
+    case CG_DIRECTIVE: case CG_GLOBAL: return (ui2d_color){ 74, 78, 92, 255 };
+    case CG_EXPR: return (ui2d_color){ 96, 100, 60, 255 };
+    }
+    return (ui2d_color){ 64, 68, 82, 255 };
+}
+
+// pins: 32 a node; 0 its flow in, 1 its next, 2.. its branches, 5.. its reads, 17.. its declarations
+static int pin(int node, int k) { return node * 32 + 1 + k; }
+static int port_index(const cg_node *n, int port) { for (int k = 0; k < n->nports; k++) if (n->port[k] == port) return k; return 0; }
+static const char *port_name(int port) { return port == CG_THEN ? "then" : port == CG_ELSE ? "else" : port == CG_BODY ? "body" : "next"; }
+
+static bool can_edit(ngdoc *d) {
+    if (!d->src) { snprintf(d->msg, sizeof d->msg, "Can't read %s.", d->path); return false; }
+    return true;
+}
+
+static void pick_at(ngdoc *d, int pos) {   // (the node now where the edited one was)
+    d->sel = -1;
+    for (int i = 0; i < d->g.nnodes; i++) if (d->g.nodes[i].pos >= pos && d->g.nodes[i].kind != CG_FUNC) { d->sel = i; break; }
+    ui2d_graph_select(d->gv, d->sel >= 0 ? (unsigned long long)d->sel + 1 : 0, false);
+    d->code_for = -2;
+}
+
+static bool write_text(ngdoc *d, const char *text, int len) {   // into the Code panel's text, unsaved (only Save writes the file)
+    (void)len;
+    if (!ed_code_set(d->path, text)) { snprintf(d->msg, sizeof d->msg, "Can't change %s in the Code panel.", d->path); return false; }
+    return true;
+}
+
+static void commit(ngdoc *d, char *text, int len, int keep, const char *what) {   // text: from cg_* (ed_free'd here)
+    if (!text) { snprintf(d->msg, sizeof d->msg, "That can't be done here."); return; }
+    char *before = copy_of(d->src, d->len);
+    if (!write_text(d, text, len)) { ed_free(text); free(before); return; }
+    ed_free(text);
+    vec_push(d->undo, before);            // (as many steps as edits: a vector)
+    for (int i = 0; i < vec_len(d->redo); i++) free(d->redo[i]);
+    vec_clear(d->redo);
+    build(d);
+    if (keep >= 0) pick_at(d, keep);
+    snprintf(d->msg, sizeof d->msg, "%s (not saved: Save writes it, Ctrl+Z undoes it)", what);
+}
+
+static void undo_redo(ngdoc *d, bool redo) {
+    char ***from = redo ? &d->redo : &d->undo, ***to = redo ? &d->undo : &d->redo;
+    if (!vec_len(*from) || !can_edit(d)) return;
+    char *t = vec_pop(*from);
+    if (!write_text(d, t, (int)strlen(t))) { vec_push(*from, t); return; }
+    vec_push(*to, copy_of(d->src, d->len));
+    free(t);
+    build(d);
+    snprintf(d->msg, sizeof d->msg, redo ? "Redone (not saved)." : "Undone (not saved).");
+}
+
+static void delete_picked(ngdoc *d) {   // every node picked: the last first (so the others' places hold), none inside another
+    if (!can_edit(d)) return;
+    unsigned long long ids[256];
+    int n = ui2d_graph_selection(d->gv, ids, 256);
+    if (n > 256) n = 256;
+    int idx[256], k = 0;
+    for (int i = 0; i < n; i++) {
+        int a = (int)ids[i] - 1;
+        if (a < 0 || a >= d->g.nnodes || d->g.nodes[a].kind == CG_FUNC || d->g.nodes[a].kind == CG_EXPR) continue;   // (an expression: its statement's)
+        bool inside = false;
+        for (int j = 0; j < n; j++) {
+            int b = (int)ids[j] - 1;
+            if (b != a && b >= 0 && b < d->g.nnodes && d->g.nodes[b].pos <= d->g.nodes[a].pos && d->g.nodes[a].full_end <= d->g.nodes[b].full_end &&
+                !(d->g.nodes[b].pos == d->g.nodes[a].pos && d->g.nodes[b].full_end == d->g.nodes[a].full_end)) inside = true;
+        }
+        if (!inside) idx[k++] = a;
+    }
+    if (!k) return;
+    for (int i = 0; i < k; i++) for (int j = i + 1; j < k; j++) if (d->g.nodes[idx[j]].pos > d->g.nodes[idx[i]].pos) { int t = idx[i]; idx[i] = idx[j]; idx[j] = t; }
+    char *text = copy_of(d->src, d->len);
+    int len = d->len;
+    for (int i = 0; i < k; i++) {
+        int ol = 0;
+        char *o = cg_delete(text, len, &d->g.nodes[idx[i]], &ol);
+        if (!o) { free(text); snprintf(d->msg, sizeof d->msg, "That can't be deleted here."); return; }
+        free(text);
+        text = copy_of(o, ol);
+        ed_free(o);
+        len = ol;
+    }
+    int keep = d->g.nodes[idx[k - 1]].pos;
+    char what[64];
+    snprintf(what, sizeof what, "Deleted %d statement%s", k, k == 1 ? "" : "s");
+    // (commit takes engine memory: hand it a copy made by the engine's own splice)
+    int ol = 0;
+    cg_node whole;
+    memset(&whole, 0, sizeof whole);
+    whole.pos = 0; whole.end = len;
+    char *eng = cg_replace(text, len, &whole, text, &ol);   // (the same text, in the engine's memory)
+    free(text);
+    commit(d, eng, ol, keep, what);
+}
+
+static bool reads_name(const ngdoc *d, const cg_node *q, const char *name, int nl) {   // q's code (with its body) uses name?
+    for (int i = q->pos; i + nl <= q->full_end && i + nl <= d->len; i++) {
+        if (strncmp(d->src + i, name, (size_t)nl)) continue;
+        char a = i > 0 ? d->src[i - 1] : ' ', b = d->src[i + nl];
+        bool wa = (a >= 'a' && a <= 'z') || (a >= 'A' && a <= 'Z') || (a >= '0' && a <= '9') || a == '_' || a == '.' || (a == '>' && i > 1 && d->src[i - 2] == '-');
+        bool wb = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_';
+        if (!wa && !wb) return true;
+    }
+    return false;
+}
+
+static bool breaks(ngdoc *d, const cg_node *decl, const cg_node *reader) {   // would putting decl after reader break the code?
+    if (decl->kind != CG_DECL) return false;
+    const char *t = decl->title;
+    while (*t) {                          // (its names: its title, "a, b")
+        const char *e = strchr(t, ',');
+        int nl = e ? (int)(e - t) : (int)strlen(t);
+        if (nl > 0 && reads_name(d, reader, t, nl)) {
+            snprintf(d->msg, sizeof d->msg, "%.*s is read by the statement it would go after: not moved.", nl, t);
+            return true;
+        }
+        t += nl;
+        while (*t == ',' || *t == ' ') t++;
+    }
+    return false;
+}
+
+typedef struct lineedit { int tag_pos, tag_end, before; char line[400]; } lineedit;   // an annotation's line to write
+static void apply_lines(ngdoc *d, lineedit *es, const char *what);
+
+static void add_menu(ngdoc *d, ui2d_ctx *u, const ui2d_font *font, ui2d_rect area) {   // (drawn over the graph)
+    static const char *labels[] = { "a call: rp_log", "a declaration", "if", "for", "while", "return", "a comment box (//@comment)" };
+    static const char *code[] = { "rp_log(w, \"here\")", "double v = 0", "if (true) { }", "for (int i = 0; i < 10; i++) { }", "while (false) { }", "return", "" };
+    int nk = 7;
+    float w = 190, row = 20, h = nk * row + 30;
+    float x = fminf(d->menu_px.x, area.x + area.w - w - 4), y = fminf(d->menu_px.y, area.y + area.h - h - 4);
+    if (x < area.x + 4) x = area.x + 4;
+    if (y < area.y + 4) y = area.y + 4;
+    ui2d_layer(u, 3);
+    ui2d_rect box = { x, y, w, h };
+    ui2d_rect_fill(u, (ui2d_rect){ x + 2, y + 3, w, h }, 6, (ui2d_color){ 0, 0, 0, 90 });
+    ui2d_rect_fill(u, box, 6, (ui2d_color){ 38, 41, 50, 250 });
+    ui2d_rect_stroke(u, box, 6, 1, (ui2d_color){ 80, 86, 102, 255 });
+    ui2d_interact(u, ui2d_id("ng_menu"), box);
+    char where[96];
+    if (d->menu_after >= 0) snprintf(where, sizeof where, "add after %.60s:", d->g.nodes[d->menu_after].title);
+    else snprintf(where, sizeof where, "add first in this function:");
+    ui2d_text(u, font, (ui2d_vec2){ x + 10, y + 6 }, 12, (ui2d_color){ 150, 156, 170, 255 }, where, -1);
+    for (int i = 0; i < nk; i++) {
+        ui2d_rect r = { x + 4, y + 24 + i * row, w - 8, row };
+        ui2d_item it = ui2d_interact(u, ui2d_id("ng_menu") + 1 + (unsigned long long)i, r);
+        if (it.hovered) ui2d_rect_fill(u, r, 4, (ui2d_color){ 255, 170, 70, 60 });
+        ui2d_text(u, font, (ui2d_vec2){ r.x + 8, r.y + 3 }, 13, (ui2d_color){ 225, 228, 236, 255 }, labels[i], -1);
+        if (it.clicked && it.button == 0 && i == 6) {   // (a comment box there: from the function's header)
+            d->menu = false;
+            cg_frame *F = &d->g.frames[d->menu_frame];
+            float ox = F->head >= 0 ? d->g.nodes[F->head].x : 0, oy = F->head >= 0 ? d->g.nodes[F->head].y : 0;
+            lineedit *es = NULL;
+            lineedit e = { -1, -1, F->body, "" };
+            snprintf(e.line, sizeof e.line, "//@comment dx=%g dy=%g w=300 h=120 title=A note", floor(d->menu_at.x - ox + 0.5), floor(d->menu_at.y - oy + 0.5));
+            vec_push(es, e);
+            apply_lines(d, es, "A comment box (//@comment)");
+            vec_free(es);
+            break;
+        }
+        if (it.clicked && it.button == 0) {
+            d->menu = false;
+            if (!can_edit(d)) break;
+            int ol = 0;
+            char *o;
+            int keep;
+            if (d->menu_after >= 0) {
+                cg_node *q = &d->g.nodes[d->menu_after];
+                o = cg_insert_after(d->src, d->len, q, code[i], &ol);
+                keep = q->full_end;
+            } else {
+                cg_node *hd = &d->g.nodes[d->g.frames[d->menu_frame].head];
+                o = cg_insert_first(d->src, d->len, hd, code[i], &ol);
+                keep = hd->end;
+            }
+            while (keep < d->len && d->src[keep] != '\n') keep++;
+            commit(d, o, ol, keep + 1, "Added");
+            break;
+        }
+    }
+    ui2d_vec2 m = ui2d_mouse(u);
+    bool inside = m.x >= box.x && m.y >= box.y && m.x < box.x + box.w && m.y < box.y + box.h;
+    if (!inside && (ui2d_mouse_pressed(u, 0) || ui2d_mouse_pressed(u, 2))) d->menu = false;
+    ui2d_layer(u, 0);
+}
+
+// ---- annotations: written into the code (//@node, //@frame, //@comment, //@tie) -------------------------------------
+
+static char *to_engine(const char *text, int len, int *ol) {   // (commit takes the engine's memory: the same text, made there)
+    cg_node whole;
+    memset(&whole, 0, sizeof whole);
+    whole.pos = 0; whole.end = len;
+    return cg_replace(text, len, &whole, text, ol);
+}
+
+static void apply_lines(ngdoc *d, lineedit *es, const char *what) {   // all of them, one step (one undo)
+    if (!vec_len(es) || !can_edit(d)) return;
+    for (int i = 0; i < vec_len(es); i++)   // (the last in the text first: the others' places hold)
+        for (int j = i + 1; j < vec_len(es); j++) {
+            int ki = es[i].tag_pos >= 0 ? es[i].tag_pos : es[i].before, kj = es[j].tag_pos >= 0 ? es[j].tag_pos : es[j].before;
+            if (kj > ki) { lineedit t = es[i]; es[i] = es[j]; es[j] = t; }
+        }
+    char *text = copy_of(d->src, d->len);
+    int len = d->len;
+    for (int i = 0; i < vec_len(es); i++) {
+        int ol = 0;
+        char *o = cg_tag_line(text, len, es[i].tag_pos, es[i].tag_end, es[i].before, es[i].line, &ol);
+        if (!o) continue;
+        free(text);
+        text = copy_of(o, ol);
+        ed_free(o);
+        len = ol;
+    }
+    int ol = 0;
+    char *eng = to_engine(text, len, &ol);
+    free(text);
+    commit(d, eng, ol, -1, what);
+}
+
+static void node_line(const cg_node *n, float dx, float dy, const char *via, char *out, int cap) {   // its //@node (an expression: //@expr), or "" (none needed)
+    out[0] = 0;
+    if (fabsf(dx) < 0.5f && fabsf(dy) < 0.5f && !n->color && n->alpha >= 1 && !via[0]) return;
+    int k = n->kind == CG_EXPR ? snprintf(out, (size_t)cap, "//@expr slot=%d dx=%g dy=%g", n->slot, floor(dx + 0.5), floor(dy + 0.5))
+                               : snprintf(out, (size_t)cap, "//@node dx=%g dy=%g", floor(dx + 0.5), floor(dy + 0.5));
+    if (n->color) k += snprintf(out + k, (size_t)(cap - k), " color=#%06x", n->color - 1);
+    if (n->alpha < 1) k += snprintf(out + k, (size_t)(cap - k), " alpha=%g", n->alpha);
+    if (via[0]) snprintf(out + k, (size_t)(cap - k), " via=%s", via);
+}
+
+static void node_edit(const cg_graph *g, const cg_node *n, const char *line, lineedit *e) {   // (an expression's: above its statement)
+    e->tag_pos = n->tag_pos; e->tag_end = n->tag_end;
+    e->before = n->kind == CG_EXPR && n->parent >= 0 && n->parent < g->nnodes ? g->nodes[n->parent].pos : n->pos;
+    snprintf(e->line, sizeof e->line, "%s", line);
+}
+
+static void comment_line(const cg_comment *m, float dx, float dy, float w, float h, const char *title, char *out, int cap) {
+    int k = snprintf(out, (size_t)cap, "//@comment dx=%g dy=%g w=%g h=%g", floor(dx + 0.5), floor(dy + 0.5), floor(w + 0.5), floor(h + 0.5));
+    if (m && m->color) k += snprintf(out + k, (size_t)(cap - k), " color=#%06x", m->color - 1);
+    snprintf(out + k, (size_t)(cap - k), " title=%s", title);
+}
+
+// ---- wires and ties ---------------------------------------------------------------------------------------------
+
+static ui2d_vec2 pin_xy(const ngdoc *d, int node, int k) {   // where a pin is (as ui2d_graph's default look puts it)
+    const cg_node *n = &d->g.nodes[node];
+    if (k == 0) return (ui2d_vec2){ n->x, n->y + 12 };
+    if (k == 1) return (ui2d_vec2){ n->x + n->w, n->y + 12 };
+    int r = k >= 17 ? n->nins + n->ntext + n->nports + (k - 17) : k >= 5 ? k - 5 : n->nins + n->ntext + (k - 2);
+    return (ui2d_vec2){ k >= 5 && k < 17 ? n->x : n->x + n->w, n->y + 24 + 3 + (r + 0.5f) * 20 };
+}
+
+static int via_ties(const ngdoc *d, const cg_node *n, const char *input, int *ids, int max) {   // the ties a wire into input passes
+    int count = 0, il = (int)strlen(input);
+    const char *p = n->via;
+    while (*p && count < max) {
+        const char *e = strchr(p, ',');
+        int l = e ? (int)(e - p) : (int)strlen(p);
+        if (l > il && !strncmp(p, input, (size_t)il) && p[il] == ':') {
+            const char *q = p + il + 1, *end = p + l;
+            while (q < end && count < max) {
+                const char *sl = q;
+                while (sl < end && *sl != '/') sl++;
+                for (int t = 0; t < d->g.nties; t++)
+                    if (d->g.ties[t].frame == n->frame && (int)strlen(d->g.ties[t].id) == (int)(sl - q) && !strncmp(d->g.ties[t].id, q, (size_t)(sl - q))) ids[count++] = t;
+                q = sl + 1;
+            }
+        }
+        p += l;
+        if (*p == ',') p++;
+    }
+    return count;
+}
+
+static void make_wires(ngdoc *d) {   // this frame's wires, and their places in the ties they pass
+    vec_clear(d->wires);
+    vec_clear(d->passes);
+    for (int e = 0; e < d->g.nedges; e++) {
+        cg_edge *E = &d->g.edges[e];
+        wire w = { 0, E->from, E->port == CG_NEXT ? 1 : 2 + port_index(&d->g.nodes[E->from], E->port), E->to, 0, "@flow" };
+        vec_push(d->wires, w);
+    }
+    for (int l = 0; l < d->g.nlinks; l++) {
+        cg_link *L = &d->g.links[l];
+        wire w = { 1, L->from, 17 + L->out, L->to, 5 + L->in, "" };
+        snprintf(w.input, sizeof w.input, "%s", d->g.nodes[L->to].ins[L->in]);
+        vec_push(d->wires, w);
+    }
+    for (int i = 0; i < vec_len(d->wires); i++) {
+        int ids[8];
+        int n = via_ties(d, &d->g.nodes[d->wires[i].to], d->wires[i].input, ids, 8);
+        for (int k = 0; k < n; k++) { tiepass tp = { ids[k], i, pin_xy(d, d->wires[i].from, d->wires[i].fk).y }; vec_push(d->passes, tp); }
+    }
+}
+
+static ui2d_vec2 tie_point(const ngdoc *d, int tie, int wi) {   // a wire's place in a tie: side by side, in the order of their starts
+    int n = 0, k = 0;
+    float y = 0;
+    for (int i = 0; i < vec_len(d->passes); i++) if (d->passes[i].tie == tie && d->passes[i].wire == wi) y = d->passes[i].y;
+    for (int i = 0; i < vec_len(d->passes); i++) if (d->passes[i].tie == tie) { n++; if (d->passes[i].y < y || (d->passes[i].y == y && d->passes[i].wire < wi)) k++; }
+    return (ui2d_vec2){ d->g.ties[tie].x, d->g.ties[tie].y + (k - (n - 1) * 0.5f) * 8 };
+}
+
+static int route(const ngdoc *d, int wi, ui2d_vec2 *pts, int max) {   // the points a wire passes (its ties)
+    int ids[8];
+    int n = via_ties(d, &d->g.nodes[d->wires[wi].to], d->wires[wi].input, ids, 8);
+    if (n > max) n = max;
+    for (int k = 0; k < n; k++) pts[k] = tie_point(d, ids[k], wi);
+    return n;
+}
+
+static int tie_count(const ngdoc *d, int tie) { int n = 0; for (int i = 0; i < vec_len(d->passes); i++) n += d->passes[i].tie == tie; return n; }
+
+static bool seg_cross(ui2d_vec2 a, ui2d_vec2 b, ui2d_vec2 c, ui2d_vec2 e, ui2d_vec2 *at) {   // two segments cross? where
+    float d1x = b.x - a.x, d1y = b.y - a.y, d2x = e.x - c.x, d2y = e.y - c.y;
+    float den = d1x * d2y - d1y * d2x;
+    if (fabsf(den) < 1e-6f) return false;
+    float t = ((c.x - a.x) * d2y - (c.y - a.y) * d2x) / den, u = ((c.x - a.x) * d1y - (c.y - a.y) * d1x) / den;
+    if (t < 0 || t > 1 || u < 0 || u > 1) return false;
+    *at = (ui2d_vec2){ a.x + d1x * t, a.y + d1y * t };
+    return true;
+}
+
+static bool wire_crossed(const ngdoc *d, int wi, ui2d_vec2 a, ui2d_vec2 b, ui2d_vec2 *at) {   // the line a-b crosses the wire? (as drawn)
+    ui2d_vec2 pts[10];
+    int n = route(d, wi, pts + 1, 8);
+    pts[0] = pin_xy(d, d->wires[wi].from, d->wires[wi].fk);
+    pts[n + 1] = pin_xy(d, d->wires[wi].to, d->wires[wi].tk);
+    for (int k = 0; k <= n; k++) {        // (each stretch: ui2d_graph's curve, 16 pieces)
+        ui2d_vec2 p0 = pts[k], p3 = pts[k + 1];
+        float dd = fmaxf(40, fabsf(p3.x - p0.x) * 0.5f);
+        ui2d_vec2 c1 = { p0.x + dd, p0.y }, c2 = { p3.x - dd, p3.y }, prev = p0;
+        for (int i = 1; i <= 16; i++) {
+            float t = i / 16.0f, s = 1 - t;
+            ui2d_vec2 q = { s * s * s * p0.x + 3 * s * s * t * c1.x + 3 * s * t * t * c2.x + t * t * t * p3.x,
+                            s * s * s * p0.y + 3 * s * s * t * c1.y + 3 * s * t * t * c2.y + t * t * t * p3.y };
+            if (seg_cross(a, b, prev, q, at)) return true;
+            prev = q;
+        }
+    }
+    return false;
+}
+
+static void via_with(const char *via, const char *input, const char *tid, bool add, char *out, int cap) {   // via with a tie added to / taken off
+    out[0] = 0;
+    int il = (int)strlen(input), k = 0;
+    bool found = false;
+    const char *p = via;
+    while (*p) {
+        const char *e = strchr(p, ',');
+        int l = e ? (int)(e - p) : (int)strlen(p);
+        char entry[200];
+        snprintf(entry, sizeof entry, "%.*s", l, p);
+        bool mine = (int)strlen(entry) > il && !strncmp(entry, input, (size_t)il) && entry[il] == ':';
+        if (mine || (!input[0] && strchr(entry, ':'))) {   // (input "": every entry: the tie taken off all)
+            int nl = mine ? il : (int)(strchr(entry, ':') - entry);
+            char list[200] = "";
+            int ll = 0;
+            const char *q = entry + nl + 1;
+            while (*q) {
+                const char *sl = strchr(q, '/');
+                int ql = sl ? (int)(sl - q) : (int)strlen(q);
+                if (!((int)strlen(tid) == ql && !strncmp(q, tid, (size_t)ql))) ll += snprintf(list + ll, sizeof list - (size_t)ll, "%s%.*s", ll ? "/" : "", ql, q);
+                q += ql;
+                if (*q == '/') q++;
+            }
+            if (mine && add) { ll += snprintf(list + ll, sizeof list - (size_t)ll, "%s%s", ll ? "/" : "", tid); found = true; }
+            if (ll) k += snprintf(out + k, (size_t)(cap - k), "%s%.*s:%s", k ? "," : "", nl, entry, list);
+        } else k += snprintf(out + k, (size_t)(cap - k), "%s%s", k ? "," : "", entry);
+        p += l;
+        if (*p == ',') p++;
+    }
+    if (add && !found) snprintf(out + k, (size_t)(cap - k), "%s%s:%s", k ? "," : "", input, tid);
+}
+
+static void make_tie(ngdoc *d) {   // the line drawn: across wires, a tie (one: a point it bends through); across a tie: they join it
+    ui2d_vec2 a = d->tie_a, b = d->tie_b, at, sum = { 0, 0 };
+    int frame = -1, join = -1, n = 0;
+    for (int t = 0; t < d->g.nties && join < 0; t++) {   // (across a tie: that one)
+        cg_tie *T = &d->g.ties[t];
+        float h = fmaxf(12, tie_count(d, t) * 8 + 6);
+        ui2d_vec2 c0 = { T->x - 6, T->y - h / 2 }, c1 = { T->x + 6, T->y + h / 2 };
+        if (seg_cross(a, b, c0, (ui2d_vec2){ c1.x, c0.y }, &at) || seg_cross(a, b, c0, (ui2d_vec2){ c0.x, c1.y }, &at) ||
+            seg_cross(a, b, c1, (ui2d_vec2){ c1.x, c0.y }, &at) || seg_cross(a, b, c1, (ui2d_vec2){ c0.x, c1.y }, &at)) { join = t; frame = T->frame; }
+    }
+    int *crossed = NULL;
+    for (int i = 0; i < vec_len(d->wires); i++) {
+        if (!wire_crossed(d, i, a, b, &at)) continue;
+        int f = d->g.nodes[d->wires[i].to].frame;
+        if (frame < 0) frame = f;
+        if (f != frame) continue;         // (a tie is one function's)
+        vec_push(crossed, i);
+        sum.x += at.x; sum.y += at.y; n++;
+    }
+    if (!n) { snprintf(d->msg, sizeof d->msg, "A tie: draw a line across wires (Shift + right drag)."); vec_free(crossed); return; }
+    char tid[16];
+    lineedit *es = NULL;
+    cg_frame *F = &d->g.frames[frame];
+    if (join >= 0) snprintf(tid, sizeof tid, "%s", d->g.ties[join].id);
+    else {                                 // (a new one, where the wires were crossed; its id: the first free)
+        for (int k = 1;; k++) {
+            snprintf(tid, sizeof tid, "t%d", k);
+            bool used = false;
+            for (int t = 0; t < d->g.nties; t++) if (!strcmp(d->g.ties[t].id, tid)) used = true;
+            if (!used) break;
+        }
+        float ox = F->head >= 0 ? d->g.nodes[F->head].x : 0, oy = F->head >= 0 ? d->g.nodes[F->head].y : 0;
+        lineedit e = { -1, -1, F->body, "" };
+        snprintf(e.line, sizeof e.line, "//@tie id=%s dx=%g dy=%g", tid, floor(sum.x / n - ox + 0.5), floor(sum.y / n - oy + 0.5));
+        vec_push(es, e);
+    }
+    for (int i = 0; i < vec_len(crossed); i++) {   // (each wire's input node: the tie in its via, one edit a node)
+        int to = d->wires[crossed[i]].to;
+        bool done = false;
+        for (int j = 0; j < i; j++) if (d->wires[crossed[j]].to == to) done = true;
+        if (done) continue;
+        char via[160];
+        snprintf(via, sizeof via, "%s", d->g.nodes[to].via);
+        for (int j = i; j < vec_len(crossed); j++) {
+            if (d->wires[crossed[j]].to != to) continue;
+            char next[160];
+            via_with(via, d->wires[crossed[j]].input, tid, true, next, sizeof next);
+            snprintf(via, sizeof via, "%s", next);
+        }
+        cg_node *N = &d->g.nodes[to];
+        char line[300];
+        node_line(N, N->dx, N->dy, via, line, sizeof line);
+        lineedit e;
+        node_edit(&d->g, N, line, &e);
+        vec_push(es, e);
+    }
+    char what[80];
+    snprintf(what, sizeof what, "%d wire%s tied (%s)", n, n == 1 ? "" : "s", tid);
+    apply_lines(d, es, what);
+    vec_free(es);
+    vec_free(crossed);
+}
+
+static void untie(ngdoc *d, int t) {   // a tie gone: its line, and its id from every via (the wires stay)
+    cg_tie *T = &d->g.ties[t];
+    lineedit *es = NULL;
+    lineedit e = { T->tag_pos, T->tag_end, 0, "" };
+    vec_push(es, e);
+    for (int i = 0; i < d->g.nnodes; i++) {
+        cg_node *N = &d->g.nodes[i];
+        if (N->frame != T->frame || !N->via[0]) continue;
+        char via[160], line[300];
+        via_with(N->via, "", T->id, false, via, sizeof via);
+        if (!strcmp(via, N->via)) continue;
+        node_line(N, N->dx, N->dy, via, line, sizeof line);
+        lineedit ne;
+        node_edit(&d->g, N, line, &ne);
+        vec_push(es, ne);
+    }
+    d->sel_tie = -1;
+    apply_lines(d, es, "Untied");
+    vec_free(es);
+}
+
+// ---- diffs: the graph against an earlier state ------------------------------------------------------------------
+
+static void key_of(const cg_graph *g, int i, char *out, int cap) {   // a node's name across states: function, kind, title, which one
+    const cg_node *n = &g->nodes[i];
+    const char *fn = n->frame >= 0 && n->frame < g->nframes && g->frames[n->frame].head >= 0 ? g->nodes[g->frames[n->frame].head].title : "file";
+    int nth = 0;
+    for (int j = 0; j < i; j++) if (g->nodes[j].frame == n->frame && g->nodes[j].kind == n->kind && !strcmp(g->nodes[j].title, n->title)) nth++;
+    snprintf(out, (size_t)cap, "%s/%d/%s#%d", fn, n->kind, n->title, nth);
+}
+
+static int find_key(const cg_graph *g, const char *key) {
+    for (int i = 0; i < g->nnodes; i++) { char k[160]; key_of(g, i, k, sizeof k); if (!strcmp(k, key)) return i; }
+    return -1;
+}
+
+static bool same_code(const cg_node *a, const cg_node *b) {
+    if (a->ntext != b->ntext || a->nins != b->nins || a->nouts != b->nouts) return false;
+    for (int k = 0; k < a->ntext; k++) if (strcmp(a->text[k], b->text[k])) return false;
+    return true;
+}
+
+static void diff_with(ngdoc *d, int h) {   // that state's graph (built once; drawn over the current one)
+    if (d->old_built) { cg_free(&d->old); d->old_built = false; }
+    d->diff_with = h;
+    if (h < 0 || h >= vec_len(d->history)) { d->diff_with = -1; return; }
+    cg_metrics m;
+    cg_metrics_default(&m);
+    d->old_built = cg_build(&d->old, d->history[h], (int)strlen(d->history[h]), &m);
+    if (!d->old_built) { d->diff_with = -1; snprintf(d->msg, sizeof d->msg, "Can't make that state's graph."); }
+}
+
+static void diff_draw(ngdoc *d, ui2d_ctx *u, const ui2d_font *font) {   // added green, changed amber, removed red ghosts, moved: where they were
+    if (d->diff_with < 0 || !d->old_built) return;
+    ui2d_layer(u, 2);
+    float z = 2;
+    for (int i = 0; i < d->g.nnodes; i++) {
+        cg_node *n = &d->g.nodes[i];
+        if (!ui2d_visible(u, (ui2d_rect){ n->x - 4, n->y - 4, n->w + 8, n->h + 8 })) continue;
+        char k[160];
+        key_of(&d->g, i, k, sizeof k);
+        int o = find_key(&d->old, k);
+        ui2d_color c = { 0, 0, 0, 0 };
+        if (o < 0) c = (ui2d_color){ 94, 196, 110, 255 };
+        else if (!same_code(n, &d->old.nodes[o])) c = (ui2d_color){ 232, 176, 77, 255 };
+        else if (d->old.nodes[o].dx != n->dx || d->old.nodes[o].dy != n->dy) {
+            cg_node *on = &d->old.nodes[o];
+            ui2d_rect_fill(u, (ui2d_rect){ on->x, on->y, on->w, on->h }, 6, (ui2d_color){ 160, 170, 190, 50 });
+        }
+        if (c.a) ui2d_rect_stroke(u, (ui2d_rect){ n->x - 3, n->y - 3, n->w + 6, n->h + 6 }, 8, z, c);
+    }
+    for (int i = 0; i < d->old.nnodes; i++) {   // (removed: drawn where they were)
+        char k[160];
+        key_of(&d->old, i, k, sizeof k);
+        if (find_key(&d->g, k) >= 0) continue;
+        cg_node *on = &d->old.nodes[i];
+        if (!ui2d_visible(u, (ui2d_rect){ on->x, on->y, on->w, on->h })) continue;
+        ui2d_rect_fill(u, (ui2d_rect){ on->x, on->y, on->w, on->h }, 6, (ui2d_color){ 224, 70, 78, 60 });
+        ui2d_rect_stroke(u, (ui2d_rect){ on->x, on->y, on->w, on->h }, 6, z, (ui2d_color){ 224, 70, 78, 255 });
+        if (font) ui2d_text(u, font, (ui2d_vec2){ on->x + 8, on->y + 5 }, 13, (ui2d_color){ 255, 200, 200, 255 }, on->title, -1);
+    }
+    ui2d_layer(u, 0);
+}
+
+// ---- the view ---------------------------------------------------------------------------------------------------
+
+static ui2d_color rgb_of(unsigned c, int a) { c -= 1; return (ui2d_color){ (c >> 16) & 255, (c >> 8) & 255, c & 255, a }; }
+
+// its tab, on our widgets (editor/ux): the bar, the graph | the details (narrow: under it)
+static void graph(ux *x, ngdoc *d, ui2d_rect area) {
+    ui2d_ctx *u = ux_ui2d(x);
+    const ux_theme *th = ux_get_theme(x);
+    const ui2d_font *font = ux_face_font(x, UX_MEDIUM, th->text_sm);
+    int mods = ux_mods(x);
+    d->alt = (mods & 4) != 0;
+    d->shift = (mods & 2) != 0;
+    ui2d_graph_set_add(d->gv, (mods & 3) != 0);
+    ui2d_graph_set_pan(d->gv, !d->shift && !d->tying);   // (Shift + right drag: a tie's line)
+    const ui2d_input *in = ui2d_get_input(u);
+    d->hover = ux_mouse_over(x, area);
+    if (d->hover && !ux_wants_keyboard(x)) {
+        if (ux_key(x, 0x7f, false)) { if (d->sel_tie >= 0) untie(d, d->sel_tie); else delete_picked(d); }   // (Delete)
+        if (ux_key(x, 'z', true)) undo_redo(d, false);
+        if (ux_key(x, 'y', true)) undo_redo(d, true);
+        if (ux_key(x, 27, false)) { d->menu = false; d->tying = false; }   // (Escape)
+        if (ux_key(x, 0x4000003Au, false) && d->sel >= 0 && d->sel < d->g.nnodes && d->g.nodes[d->sel].kind != CG_FUNC) {   // a breakpoint on its line
+            bool on = ed_break_toggle(d->path, d->g.nodes[d->sel].line);
+            snprintf(d->msg, sizeof d->msg, "Breakpoint %s (line %d): the world stops there when it runs it.", on ? "set" : "removed", d->g.nodes[d->sel].line);
+        }
+    }
+    ui2d_graph_style st;
+    ui2d_graph_style_default(&st);
+    st.text_size = th->text_sm;
+    st.types[0] = (ui2d_color){ 235, 238, 245, 255 };   // (the flow: white)
+    st.types[1] = (ui2d_color){ 110, 190, 255, 255 };   // (a variable)
+    ui2d_push_clip(u, area);
+    ui2d_graph_begin(d->gv, u, area, &d->view, font, &st);
+    ui2d_vec2 m = ui2d_mouse(u);          // (in the canvas, from here)
+    bool down = in->down[0];
+    // a frame or a comment being dragged: all of it moves with the mouse (written when let go)
+    if (d->drag_kind) {
+        float ddx = m.x - d->drag_from.x, ddy = m.y - d->drag_from.y;
+        if (d->drag_kind == 1) {
+            float sx = ddx - (d->g.frames[d->drag_i].dx - d->drag_a), sy = ddy - (d->g.frames[d->drag_i].dy - d->drag_b);
+            d->g.frames[d->drag_i].dx += sx; d->g.frames[d->drag_i].dy += sy;
+            for (int i = 0; i < d->g.nnodes; i++) if (d->g.nodes[i].frame == d->drag_i) { d->g.nodes[i].x += sx; d->g.nodes[i].y += sy; d->bx[i] += sx; d->by[i] += sy; }
+            for (int k = 0; k < d->g.ncomments; k++) if (d->g.comments[k].frame == d->drag_i) { d->g.comments[k].x += sx; d->g.comments[k].y += sy; }
+            for (int k = 0; k < d->g.nties; k++) if (d->g.ties[k].frame == d->drag_i) { d->g.ties[k].x += sx; d->g.ties[k].y += sy; }
+        } else if (d->drag_kind == 2) {
+            cg_comment *c = &d->g.comments[d->drag_i];
+            c->x += (d->drag_a + ddx) - c->dx; c->y += (d->drag_b + ddy) - c->dy;
+            c->dx = d->drag_a + ddx; c->dy = d->drag_b + ddy;
+        } else if (d->drag_kind == 3) {
+            cg_comment *c = &d->g.comments[d->drag_i];
+            c->w = fmaxf(80, d->drag_a + ddx); c->h = fmaxf(40, d->drag_b + ddy);
+        } else if (d->drag_kind == 4) {
+            cg_tie *t = &d->g.ties[d->drag_i];
+            t->x += (d->drag_a + ddx) - t->dx; t->y += (d->drag_b + ddy) - t->dy;
+            t->dx = d->drag_a + ddx; t->dy = d->drag_b + ddy;
+        }
+        if (!down) {                       // (let go: into the code)
+            lineedit *es = NULL;
+            lineedit e = { -1, -1, 0, "" };
+            if (d->drag_kind == 1) {
+                cg_frame *F = &d->g.frames[d->drag_i];
+                e.tag_pos = F->tag_pos; e.tag_end = F->tag_end; e.before = F->body;
+                if (fabsf(F->dx) >= 0.5f || fabsf(F->dy) >= 0.5f) snprintf(e.line, sizeof e.line, "//@frame dx=%g dy=%g", floor(F->dx + 0.5), floor(F->dy + 0.5));
+            } else if (d->drag_kind == 2 || d->drag_kind == 3) {
+                cg_comment *c = &d->g.comments[d->drag_i];
+                e.tag_pos = c->tag_pos; e.tag_end = c->tag_end;
+                comment_line(c, c->dx, c->dy, c->w, c->h, c->title, e.line, sizeof e.line);
+            } else {
+                cg_tie *t = &d->g.ties[d->drag_i];
+                e.tag_pos = t->tag_pos; e.tag_end = t->tag_end;
+                snprintf(e.line, sizeof e.line, "//@tie id=%s dx=%g dy=%g", t->id, floor(t->dx + 0.5), floor(t->dy + 0.5));
+            }
+            bool moved = fabsf(ddx) >= 1 || fabsf(ddy) >= 1;
+            int kind = d->drag_kind;
+            d->drag_kind = 0;
+            if (moved && (e.tag_pos >= 0 || e.line[0])) { vec_push(es, e); apply_lines(d, es, kind == 1 ? "The function moved" : kind == 4 ? "The tie moved" : "The comment changed"); }
+            vec_free(es);
+        }
+    }
+    // the frames (made to hold what's theirs, as it moves): a function's title bar drags the function
+    for (int f = 0; f < d->g.nframes; f++) {
+        cg_frame_fit(&d->g, f, 16);
+        cg_frame *fr = &d->g.frames[f];
+        if (fr->w <= 0) continue;
+        ui2d_graph_frame(d->gv, (ui2d_rect){ fr->x, fr->y, fr->w, fr->h }, fr->title, (ui2d_color){ 255, 255, 255, f ? 9 : 5 });
+        if (f == 0 || fr->head < 0) continue;
+        ui2d_item it = ui2d_interact(u, ui2d_id("ng_frame") + (unsigned long long)f, (ui2d_rect){ fr->x, fr->y, fr->w, 22 });
+        if (it.pressed && it.button == 0 && can_edit(d)) { d->drag_kind = 1; d->drag_i = f; d->drag_from = m; d->drag_a = fr->dx; d->drag_b = fr->dy; }
+    }
+    for (int k = 0; k < d->g.ncomments; k++) {   // comment boxes: their title bar drags them, their corner sizes them
+        cg_comment *c = &d->g.comments[k];
+        ui2d_color col = c->color ? rgb_of(c->color, 46) : (ui2d_color){ 120, 160, 230, 30 };
+        ui2d_graph_frame(d->gv, (ui2d_rect){ c->x, c->y, c->w, c->h }, c->title, col);
+        if (k == d->sel_comment) ui2d_rect_stroke(u, (ui2d_rect){ c->x, c->y, c->w, c->h }, 8, 2 / d->view.zoom, (ui2d_color){ 255, 170, 70, 255 });
+        ui2d_item it = ui2d_interact(u, ui2d_id("ng_comment") + (unsigned long long)k, (ui2d_rect){ c->x, c->y, c->w, 22 });
+        ui2d_item cr = ui2d_interact(u, ui2d_id("ng_corner") + (unsigned long long)k, (ui2d_rect){ c->x + c->w - 12, c->y + c->h - 12, 12, 12 });
+        ui2d_triangle_fill(u, (ui2d_vec2){ c->x + c->w - 10, c->y + c->h - 2 }, (ui2d_vec2){ c->x + c->w - 2, c->y + c->h - 10 }, (ui2d_vec2){ c->x + c->w - 2, c->y + c->h - 2 },
+                           cr.hovered ? (ui2d_color){ 255, 170, 70, 255 } : (ui2d_color){ 150, 156, 170, 160 });
+        if (it.pressed && it.button == 0) { d->sel_comment = k; d->sel = -1; d->sel_tie = -1; if (can_edit(d)) { d->drag_kind = 2; d->drag_i = k; d->drag_from = m; d->drag_a = c->dx; d->drag_b = c->dy; } }
+        if (cr.pressed && cr.button == 0 && can_edit(d)) { d->drag_kind = 3; d->drag_i = k; d->drag_from = m; d->drag_a = c->w; d->drag_b = c->h; }
+    }
+    // the nodes
+    for (int i = 0; i < d->g.nnodes; i++) {
+        cg_node *n = &d->g.nodes[i];
+        if (ui2d_graph_node_begin(d->gv, (unsigned long long)i + 1, &n->x, &n->y, n->title, n->w)) { d->sel = i; d->sel_comment = d->sel_tie = -1; }
+        ui2d_graph_flow(d->gv, n->flow_in ? pin(i, 0) : 0, n->flow_out && n->kind != CG_IF ? pin(i, 1) : 0);
+        ui2d_graph_header_color(d->gv, n->color ? rgb_of(n->color, 255) : header_of(n->kind));
+        ui2d_graph_node_alpha(d->gv, n->alpha);
+        for (int k = 0; k < n->nins; k++) ui2d_graph_input(d->gv, pin(i, 5 + k), n->ins[k], 1);
+        for (int k = 0; k < n->ntext; k++) ui2d_graph_text(d->gv, n->text[k], (ui2d_color){ 0, 0, 0, 0 });
+        for (int k = 0; k < n->nports; k++) ui2d_graph_output(d->gv, pin(i, 2 + k), port_name(n->port[k]), 0);
+        for (int k = 0; k < n->nouts; k++) ui2d_graph_output(d->gv, pin(i, 17 + k), n->outs[k], 1);
+        ui2d_graph_node_end(d->gv);
+    }
+    // the wires, through their ties
+    make_wires(d);
+    for (int i = 0; i < vec_len(d->wires); i++) {
+        ui2d_vec2 pts[8];
+        int n = route(d, i, pts, 8);
+        ui2d_graph_link_via(d->gv, i + 1, pin(d->wires[i].from, d->wires[i].fk), pin(d->wires[i].to, d->wires[i].tk), pts, n);
+    }
+    // the ties, over the wires: drag one to move it; Alt + click (or Delete, picked) unties it
+    ui2d_layer(u, 2);
+    for (int t = 0; t < d->g.nties; t++) {
+        cg_tie *T = &d->g.ties[t];
+        float h = fmaxf(12, tie_count(d, t) * 8 + 6);
+        ui2d_rect r = { T->x - 6, T->y - h / 2, 12, h };
+        if (!ui2d_visible(u, r)) continue;
+        ui2d_item it = ui2d_interact(u, ui2d_id("ng_tie") + (unsigned long long)t, r);
+        bool picked = t == d->sel_tie;
+        ui2d_rect_fill(u, r, 4, picked ? (ui2d_color){ 255, 170, 70, 255 } : it.hovered ? (ui2d_color){ 200, 206, 222, 255 } : (ui2d_color){ 150, 156, 170, 255 });
+        ui2d_rect_stroke(u, r, 4, 1 / d->view.zoom, (ui2d_color){ 20, 22, 28, 255 });
+        if (it.pressed && it.button == 0) {
+            if (d->alt) { untie(d, t); break; }
+            d->sel_tie = t; d->sel = -1; d->sel_comment = -1;
+            if (can_edit(d)) { d->drag_kind = 4; d->drag_i = t; d->drag_from = m; d->drag_a = T->dx; d->drag_b = T->dy; }
+        }
+    }
+    // Shift + right drag: a line across wires, a tie when let go
+    if (d->shift && ui2d_mouse_pressed(u, 1) && d->hover) { d->tying = true; d->tie_a = d->tie_b = m; }
+    if (d->tying) {
+        d->tie_b = m;
+        ui2d_layer(u, 3);
+        ui2d_line(u, d->tie_a, d->tie_b, 2 / d->view.zoom, (ui2d_color){ 255, 170, 70, 255 });
+        if (!in->down[1]) { d->tying = false; if (fabsf(d->tie_b.x - d->tie_a.x) + fabsf(d->tie_b.y - d->tie_a.y) > 4) make_tie(d); }
+    }
+    // breakpoints: a red dot on the node's corner; where the world stopped: outlined
+    int stop_line = 0;
+    bool stopped = ed_stopped(d->path, &stop_line);
+    for (int i = 0; i < d->g.nnodes; i++) {
+        cg_node *N = &d->g.nodes[i];
+        if (N->kind == CG_FUNC || !ui2d_visible(u, (ui2d_rect){ N->x - 8, N->y - 8, N->w + 16, N->h + 16 })) continue;
+        if (ed_break_has(d->path, N->line)) {
+            float r = fmaxf(7, 5 / d->view.zoom);   // (as big on screen far out)
+            ui2d_circle_fill(u, (ui2d_vec2){ N->x + 2, N->y + 2 }, r, (ui2d_color){ 224, 70, 78, 255 });
+            ui2d_circle_stroke(u, (ui2d_vec2){ N->x + 2, N->y + 2 }, r, 1.5f / d->view.zoom, (ui2d_color){ 20, 22, 28, 255 });
+        }
+        if (stopped && N->line == stop_line)
+            ui2d_rect_stroke(u, (ui2d_rect){ N->x - 4, N->y - 4, N->w + 8, N->h + 8 }, 8, 3 / d->view.zoom, (ui2d_color){ 255, 208, 64, 255 });
+    }
+    ui2d_layer(u, 0);
+    diff_draw(d, u, font);
+    ui2d_graph_end(d->gv);
+    if (d->fit) { d->fit = false; ui2d_graph_fit(d->gv, &d->view, area.w, area.h, 1); }
+    if (!d->framed && area.w > 100 && area.h > 100) {   // (the first function in view, readable; Fit: all of it)
+        d->framed = true;
+        d->view.zoom = 1;
+        float fx = d->g.nframes > 1 ? d->g.frames[1].x : 0, fy = d->g.nframes > 1 ? d->g.frames[1].y : 0;
+        if (d->g.nframes > 0 && d->g.frames[0].w > 0) { fx = d->g.frames[0].x; fy = d->g.frames[0].y; }
+        d->view.x = 20 - fx;
+        d->view.y = 20 - fy;
+    }
+    // a flow wire dropped from A's next onto B: B moves to come right after A (other wires: the code decides)
+    int a, b, id;
+    unsigned long long n;
+    while (ui2d_graph_link_created(d->gv, &a, &b)) {
+        int an = (a - 1) / 32, ak = (a - 1) % 32, bn = (b - 1) / 32, bk = (b - 1) % 32;
+        if (an < 0 || bn < 0 || an >= d->g.nnodes || bn >= d->g.nnodes) continue;
+        if (ak == 1 && bk == 0) {
+            if (!can_edit(d)) continue;
+            cg_node *A = &d->g.nodes[an], *B = &d->g.nodes[bn];
+            if (B->kind == CG_FUNC || A->frame != B->frame) { snprintf(d->msg, sizeof d->msg, "A statement moves within its function."); continue; }
+            int ol = 0;
+            char *o = cg_move_after(d->src, d->len, B, A, &ol);
+            if (!o) { snprintf(d->msg, sizeof d->msg, "That one can't move there (it shares its line, or that's inside it)."); continue; }
+            int at = A->full_end;
+            while (at < d->len && d->src[at] != '\n') at++;
+            int keep = at + 1 - (B->pos < A->pos ? (B->full_end - B->pos) : 0);
+            commit(d, o, ol, keep > 0 ? keep : 0, "Moved");
+        } else if (ak >= 2 && ak <= 4) snprintf(d->msg, sizeof d->msg, "Into a branch: drop it on the flow out of a statement in that branch.");
+        else snprintf(d->msg, sizeof d->msg, "Variables' wires follow the code: change the code to change them.");
+    }
+    while (ui2d_graph_link_removed(d->gv, &id)) {}
+    while (ui2d_graph_node_deleted(d->gv, &n)) {}
+    ui2d_vec2 at;
+    if (ui2d_graph_context(d->gv, &at)) {   // a right click in a function: what to add, after the node to its left
+        d->menu_frame = -1;
+        for (int f = 1; f < d->g.nframes; f++) {
+            cg_frame *fr = &d->g.frames[f];
+            if (at.x >= fr->x && at.y >= fr->y && at.x < fr->x + fr->w && at.y < fr->y + fr->h) d->menu_frame = f;
+        }
+        if (d->menu_frame >= 0) {
+            d->menu_after = -1;
+            float best = 1e30f;
+            for (int i = 0; i < d->g.nnodes; i++) {
+                cg_node *q = &d->g.nodes[i];
+                if (q->frame != d->menu_frame || q->kind == CG_FUNC || q->x + q->w > at.x || at.y < q->y - 20) continue;
+                float dist = (at.x - (q->x + q->w)) + fabsf(at.y - q->y) * 3;
+                if (dist < best) { best = dist; d->menu_after = i; }
+            }
+            d->menu = true;
+            d->menu_px = ui2d_mouse(u);
+            d->menu_at = at;
+        } else snprintf(d->msg, sizeof d->msg, "A right click inside a function adds a statement there.");
+    }
+    if (d->menu) add_menu(d, u, font, area);
+    if (ui2d_graph_node_opened(d->gv, &n) && n >= 1 && (int)n <= d->g.nnodes) ed_code_goto(d->path, d->g.nodes[n - 1].line);
+    if (d->sel >= 0 && !ui2d_graph_is_selected(d->gv, (unsigned long long)d->sel + 1)) {
+        unsigned long long one;
+        d->sel = ui2d_graph_selection(d->gv, &one, 1) ? (int)one - 1 : -1;
+    }
+    // a function's header node dragged: the whole function goes with it (its frame, as by its title bar)
+    if (down && !d->drag_kind && vec_len(d->bx) == d->g.nnodes)
+        for (int f = 1; f < d->g.nframes; f++) {
+            int h = d->g.frames[f].head;
+            if (h < 0 || h >= d->g.nnodes) continue;
+            cg_node *H = &d->g.nodes[h];
+            float sx = H->x - (d->bx[h] + H->dx), sy = H->y - (d->by[h] + H->dy);
+            if (fabsf(sx) < 0.01f && fabsf(sy) < 0.01f) continue;
+            d->g.frames[f].dx += sx; d->g.frames[f].dy += sy;
+            for (int i = 0; i < d->g.nnodes; i++) if (d->g.nodes[i].frame == f || i == h) {
+                if (i != h) { d->g.nodes[i].x += sx; d->g.nodes[i].y += sy; }
+                d->bx[i] += sx; d->by[i] += sy;
+            }
+            for (int k = 0; k < d->g.ncomments; k++) if (d->g.comments[k].frame == f) { d->g.comments[k].x += sx; d->g.comments[k].y += sy; }
+            for (int k = 0; k < d->g.nties; k++) if (d->g.ties[k].frame == f) { d->g.ties[k].x += sx; d->g.ties[k].y += sy; }
+            d->fn_moved = f;
+        }
+    if (d->was_down && !down && d->fn_moved > 0 && d->fn_moved < d->g.nframes) {   // (let go: its //@frame into the code)
+        cg_frame *F = &d->g.frames[d->fn_moved];
+        lineedit *es = NULL;
+        lineedit e = { F->tag_pos, F->tag_end, F->body, "" };
+        if (fabsf(F->dx) >= 0.5f || fabsf(F->dy) >= 0.5f) snprintf(e.line, sizeof e.line, "//@frame dx=%g dy=%g", floor(F->dx + 0.5), floor(F->dy + 0.5));
+        d->fn_moved = -1;
+        if (e.tag_pos >= 0 || e.line[0]) { vec_push(es, e); apply_lines(d, es, "The function moved"); }
+        vec_free(es);
+    }
+    if (!down) d->fn_moved = -1;
+    // nodes dragged, let go: their //@node offsets into the code (from where the code puts them)
+    if (d->was_down && !down && !d->drag_kind && vec_len(d->bx) == d->g.nnodes) {
+        lineedit *es = NULL;
+        for (int i = 0; i < d->g.nnodes; i++) {
+            cg_node *N = &d->g.nodes[i];
+            float dx = N->x - d->bx[i], dy = N->y - d->by[i];
+            if (fabsf(dx - N->dx) < 0.5f && fabsf(dy - N->dy) < 0.5f) continue;
+            if (N->kind == CG_FUNC) { N->x = d->bx[i] + N->dx; N->y = d->by[i] + N->dy; continue; }   // (a function: by its frame's title bar)
+            char line[300];
+            node_line(N, dx, dy, N->via, line, sizeof line);
+            lineedit e;
+            node_edit(&d->g, N, line, &e);
+            vec_push(es, e);
+        }
+        if (vec_len(es)) apply_lines(d, es, vec_len(es) == 1 ? "Placed (//@node)" : "Placed (//@node lines)");
+        vec_free(es);
+    }
+    d->was_down = down;
+    ui2d_pop_clip(u);
+}
+
+static const unsigned SWATCH[] = { 0, 0xe06c75 + 1, 0xe5c07b + 1, 0x98c379 + 1, 0x56b6c2 + 1, 0x61afef + 1, 0xc678dd + 1 };
+
+static void summary(const char *a, const char *b, char *out, int cap) {   // "line 45: +2 -1": what changed from a to b
+    int line = 1, la = 0, lb = 0;
+    const char *p = a, *q = b;
+    while (*p && *p == *q) { if (*p == '\n') line++; p++; q++; }
+    for (const char *c = a; *c; c++) la += *c == '\n';
+    for (const char *c = b; *c; c++) lb += *c == '\n';
+    if (!*p && !*q) snprintf(out, (size_t)cap, "the same");
+    else snprintf(out, (size_t)cap, "line %d: %s%d lines", line, lb >= la ? "+" : "", lb - la);
+}
+
+static bool swatch(ux *x, ui2d_rect *row, int k, bool on) {   // a colour's square ("none": the first), cut off the row
+    const ux_theme *th = ux_get_theme(x);
+    float w = k ? row->h : ux_text_w(x, UX_REGULAR, th->text_sm, "none") + 14;
+    ui2d_rect r = ux_cut(row, 0, w, 4);
+    bool hover = false;
+    bool clicked = ux_click(x, r, "swatch", &hover);
+    ui2d_ctx *u = ux_ui2d(x);
+    ui2d_rect in = { r.x + 3, r.y + 3, r.w - 6, r.h - 6 };
+    if (k) ui2d_rect_fill(u, in, th->radius, rgb_of(SWATCH[k], 255));
+    else { ui2d_rect_fill(u, in, th->radius, th->c[UX_FIELD]); ux_text_in(x, r, "none", UX_REGULAR, th->text_sm, th->c[UX_TEXT2], 0); }
+    if (on || hover) ui2d_rect_stroke(u, r, th->radius + 1, on ? 2 : 1, th->c[on ? UX_ACCENT : UX_BORDER]);
+    return clicked;
+}
+static ui2d_rect ux_cut2(ux *x, const char *label) { ui2d_rect r = ux_row(x, 0); return ux_cut(&r, 0, ux_button_w(x, NULL, label), 0); }
+
+static void changes(ux *x, ngdoc *d) {   // the states the graph was made from, newest first: a click diffs against it
+    int n = vec_len(d->history);
+    ux_paragraph(x, "Changes since opened", UX_MEDIUM, ux_get_theme(x)->text, UX_TEXT);
+    {
+        ui2d_rect r = ux_row(x, 0);
+        if (d->diff_with >= 0 && ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, NULL, "Diff off"), 4), "diffoff", NULL, "Diff off", UX_TEXT, false, true)) diff_with(d, -1);
+        if (ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, NULL, "Close"), 4), "close", NULL, "Close", UX_TEXT, false, true)) { d->show_changes = false; diff_with(d, -1); }
+    }
+    ux_paragraph(x, "Diffed against the graph as it is: added green, changed amber, removed red (where they were), moved grey.", UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+    for (int h = n - 2; h >= 0; h--) {
+        char label[160], what[80];
+        summary(d->history[h], d->history[h + 1], what, sizeof what);
+        snprintf(label, sizeof label, "%d. %sbefore the change at %s", h, h == 0 ? "as opened, " : "", what);
+        ux_push_idi(x, h);
+        if (ux_item(x, label, h == d->diff_with)) diff_with(d, h == d->diff_with ? -1 : h);
+        ux_pop_id(x);
+    }
+    if (n < 2) ux_paragraph(x, "No changes yet.", UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+}
+
+static void details(ux *x, ngdoc *d) {   // the node picked: its code, as written
+    if (d->show_changes) { changes(x, d); return; }
+    if (d->sel_comment >= 0 && d->sel_comment < d->g.ncomments) {   // a comment box: its title, its colour
+        cg_comment *c = &d->g.comments[d->sel_comment];
+        if (d->comment_for != d->sel_comment) { d->comment_for = d->sel_comment; snprintf(d->comment_title, sizeof d->comment_title, "%s", c->title); }
+        ux_paragraph(x, "A comment box (//@comment)", UX_MEDIUM, ux_get_theme(x)->text, UX_TEXT);
+        ux_prop_text(x, "Title", d->comment_title, sizeof d->comment_title);
+        {
+            ui2d_rect sw = ux_row(x, 0);
+            for (int k = 0; k < 7; k++) {
+                ux_push_idi(x, k);
+                if (swatch(x, &sw, k, c->color == SWATCH[k]) && can_edit(d)) {
+                    unsigned keep = c->color;
+                    c->color = SWATCH[k];
+                    lineedit *es = NULL;
+                    lineedit e = { c->tag_pos, c->tag_end, 0, "" };
+                    comment_line(c, c->dx, c->dy, c->w, c->h, c->title, e.line, sizeof e.line);
+                    vec_push(es, e);
+                    c->color = keep;
+                    apply_lines(d, es, "The comment's colour");
+                    vec_free(es);
+                }
+                ux_pop_id(x);
+            }
+        }
+        {
+            ui2d_rect r = ux_row(x, 0);
+            if (ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, NULL, "Apply"), 4), "apply", NULL, "Apply", UX_TEXT, true, strcmp(d->comment_title, c->title) != 0) && can_edit(d)) {
+                lineedit *es = NULL;
+                lineedit e = { c->tag_pos, c->tag_end, 0, "" };
+                comment_line(c, c->dx, c->dy, c->w, c->h, d->comment_title, e.line, sizeof e.line);
+                vec_push(es, e);
+                apply_lines(d, es, "The comment's title");
+                vec_free(es);
+            }
+            if (ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, NULL, "Delete"), 4), "delete", NULL, "Delete", UX_DANGER, false, true) && can_edit(d)) {
+                lineedit *es = NULL;
+                lineedit e = { c->tag_pos, c->tag_end, 0, "" };
+                vec_push(es, e);
+                d->sel_comment = -1;
+                apply_lines(d, es, "The comment box deleted");
+                vec_free(es);
+            }
+        }
+        if (d->msg[0]) ux_paragraph(x, d->msg, UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+        return;
+    }
+    if (d->sel_tie >= 0 && d->sel_tie < d->g.nties) {   // a tie
+        cg_tie *t = &d->g.ties[d->sel_tie];
+        char line[120];
+        snprintf(line, sizeof line, "A tie (//@tie id=%s): %d wire%s through it", t->id, tie_count(d, d->sel_tie), tie_count(d, d->sel_tie) == 1 ? "" : "s");
+        ux_paragraph(x, line, UX_MEDIUM, ux_get_theme(x)->text, UX_TEXT);
+        ux_paragraph(x, "Drag it to move them all. Untie: the wires stay, the tie goes (Delete or Alt + click does it too).", UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+        if (ux_button_in(x, ux_cut2(x, "Untie"), "untie", NULL, "Untie", UX_TEXT, false, true) && can_edit(d)) untie(d, d->sel_tie);
+        if (d->msg[0]) ux_paragraph(x, d->msg, UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+        return;
+    }
+    if (d->sel < 0 || d->sel >= d->g.nnodes) {
+        ux_paragraph(x, "Pick a node: its code here. Double-click one: the Code panel shows it. Shift + right drag across wires: a tie. "
+                     "A right click in a function: a statement or a comment box there.", UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+        if (d->msg[0]) ux_paragraph(x, d->msg, UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+        return;
+    }
+    cg_node *n = &d->g.nodes[d->sel];
+    char t[160];
+    snprintf(t, sizeof t, "%s: %s", cg_kind_name(n->kind), n->title);
+    ux_paragraph(x, t, UX_MEDIUM, ux_get_theme(x)->text, UX_TEXT);
+    if (n->end_line > n->line) snprintf(t, sizeof t, "lines %d to %d", n->line, n->end_line); else snprintf(t, sizeof t, "line %d", n->line);
+    ux_paragraph(x, t, UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+    {
+        ui2d_rect r = ux_row(x, 0);
+        if (ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, UX_ICON_CODE, "Show in Code"), 4), "show", UX_ICON_CODE, "Show in Code", UX_TEXT, false, true)) ed_code_goto(d->path, n->line);
+        bool bp = ed_break_has(d->path, n->line);
+        const char *bl = bp ? "Remove breakpoint" : "Breakpoint";
+        if (n->kind != CG_FUNC && ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, NULL, bl), 4), "bp", NULL, bl, UX_TEXT, false, true)) ed_break_toggle(d->path, n->line);
+    }
+    if (d->code_for != d->sel || d->code_pos != n->pos) {   // (picked: its code, to edit)
+        d->code_for = d->sel;
+        d->code_pos = n->pos;
+        int l = n->end - n->pos;
+        if (l > (int)sizeof d->code - 1) l = (int)sizeof d->code - 1;
+        memcpy(d->code, d->src + n->pos, (size_t)(l > 0 ? l : 0));
+        d->code[l > 0 ? l : 0] = 0;
+        for (char *c = d->code; *c; c++) if (*c == '\n' || *c == '\r' || *c == '\t') *c = ' ';
+    }
+    bool editable = true;
+    ux_prop_text(x, n->kind == CG_IF || n->kind == CG_LOOP || n->kind == CG_SWITCH ? "Header" : n->kind == CG_FUNC ? "Signature" : "Code", d->code, sizeof d->code);
+    {
+        ui2d_rect r = ux_row(x, 0);
+        int l = n->end - n->pos;
+        bool changed = (int)strlen(d->code) != l || strncmp(d->code, d->src + n->pos, (size_t)l);
+        if (ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, NULL, "Apply"), 4), "apply", NULL, "Apply", UX_TEXT, true, changed && editable) && can_edit(d)) {
+            int ol = 0;
+            commit(d, cg_replace(d->src, d->len, n, d->code, &ol), ol, n->pos, "Changed");
+            return;
+        }
+        if (ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, NULL, "Earlier"), 4), "earlier", NULL, "Earlier", UX_TEXT, false, n->prev >= 0) && can_edit(d) && !breaks(d, &d->g.nodes[n->prev], n)) {
+            int ol = 0;
+            cg_node *p = &d->g.nodes[n->prev];
+            commit(d, cg_swap(d->src, d->len, p, n, &ol), ol, p->pos, "Moved earlier");
+            return;
+        }
+        if (ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, NULL, "Later"), 4), "later", NULL, "Later", UX_TEXT, false, n->next >= 0) && can_edit(d) && !breaks(d, n, &d->g.nodes[n->next])) {
+            int ol = 0;
+            cg_node *q = &d->g.nodes[n->next];
+            int keep = n->pos + (q->full_end - n->pos) - (n->full_end - n->pos);   // (it ends where the next one ended)
+            commit(d, cg_swap(d->src, d->len, n, q, &ol), ol, keep > n->pos ? keep : n->pos, "Moved later");
+            return;
+        }
+        if (ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, NULL, "Delete"), 4), "delete", NULL, "Delete", UX_DANGER, false, n->kind != CG_FUNC && n->kind != CG_EXPR) && can_edit(d)) {
+            ui2d_graph_select(d->gv, (unsigned long long)d->sel + 1, false);
+            delete_picked(d);
+            return;
+        }
+    }
+    {
+        ux_prop_text(x, "Add after", d->add, sizeof d->add);   // (a statement: x = 1)
+        ui2d_rect r = ux_row(x, 0);
+        if (ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, UX_ICON_PLUS, "Add"), 4), "add", UX_ICON_PLUS, "Add", UX_TEXT, false, d->add[0] && n->kind != CG_FUNC && n->kind != CG_EXPR) && can_edit(d)) {
+            int ol = 0;
+            char *o = cg_insert_after(d->src, d->len, n, d->add, &ol);
+            if (o) d->add[0] = 0;
+            int at = n->full_end;
+            while (at < d->len && d->src[at] != '\n') at++;
+            commit(d, o, ol, at + 1, "Added");
+            return;
+        }
+    }
+    if (n->kind != CG_FUNC) {   // its //@node colour, see-through
+        ui2d_rect sw = ux_row(x, 0);
+        ux_text_in(x, ux_cut(&sw, 0, 50, 4), "Colour", UX_REGULAR, ux_get_theme(x)->text_sm, ux_get_theme(x)->c[UX_TEXT3], -1);
+        for (int k = 0; k < 7; k++) {
+            ux_push_idi(x, k);
+            bool on = n->color == SWATCH[k];
+            if (swatch(x, &sw, k, on) && !on && can_edit(d)) {
+                unsigned keep = n->color;
+                n->color = SWATCH[k];
+                char line[300];
+                node_line(n, n->dx, n->dy, n->via, line, sizeof line);
+                n->color = keep;
+                lineedit *es = NULL;
+                lineedit e;
+                node_edit(&d->g, n, line, &e);
+                vec_push(es, e);
+                apply_lines(d, es, "Its colour (//@node)");
+                vec_free(es);
+            }
+            ux_pop_id(x);
+        }
+        bool faded = n->alpha < 1;
+        if (ux_check(x, ux_cut(&sw, 0, ux_check_w(x, "Faded"), 4), "faded", "Faded", &faded) && can_edit(d)) {
+            float keep = n->alpha;
+            n->alpha = faded ? 0.5f : 1;
+            char line[300];
+            node_line(n, n->dx, n->dy, n->via, line, sizeof line);
+            n->alpha = keep;
+            lineedit *es = NULL;
+            lineedit e;
+            node_edit(&d->g, n, line, &e);
+            vec_push(es, e);
+            apply_lines(d, es, faded ? "Faded (//@node alpha)" : "Not faded");
+            vec_free(es);
+        }
+    }
+    if (d->msg[0]) ux_paragraph(x, d->msg, UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+    if (d->src && n->end > n->pos) {      // (its lines, whole: from the line's start)
+        int a = n->pos, b = n->end;
+        while (a > 0 && d->src[a - 1] != '\n') a--;
+        if (n->kind == CG_FUNC) { while (b < d->len && d->src[b] != '\n') b++; }
+        int lines = 0, k = a;
+        for (; k < b && lines < 40; k++) if (d->src[k] == '\n') lines++;
+        char *code = malloc((size_t)(k - a) + 8);
+        memcpy(code, d->src + a, (size_t)(k - a));
+        strcpy(code + (k - a), k < b ? "\n..." : "");
+        ux_paragraph(x, code, UX_MONO, ux_get_theme(x)->text_sm, UX_TEXT);
+        free(code);
+    }
+    if (n->nouts) {
+        char v[400] = "declares:";
+        for (int k = 0; k < n->nouts; k++) { strncat(v, " ", sizeof v - strlen(v) - 1); strncat(v, n->outs[k], sizeof v - strlen(v) - 1); }
+        ux_paragraph(x, v, UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+    }
+    if (n->nins) {
+        char v[400] = "reads:";
+        for (int k = 0; k < n->nins; k++) { strncat(v, " ", sizeof v - strlen(v) - 1); strncat(v, n->ins[k], sizeof v - strlen(v) - 1); }
+        ux_paragraph(x, v, UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT3);
+    }
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    ngdoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    double now = ed_now();
+    if (ed_code_version(d->path) != d->version) build(d);   // (the Code panel's text changed: made again, the view kept)
+    if (now - d->checked > 0.5) {         // (the file changed on disk: the same)
+        d->checked = now;
+        if (ed_file_time(d->path) != d->mtime) build(d);
+    }
+    bool narrow = area.w < 760;
+    // the bar: Fit, Reload, the changes, what it is
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    if (ux_button_in(x, ux_cut(&bar, 0, ux_button_w(x, NULL, "Fit"), 6), "fit", NULL, "Fit", UX_TEXT, false, true)) d->fit = true;
+    if (ux_button_in(x, ux_cut(&bar, 0, ux_button_w(x, UX_ICON_ROTATE_CCW, "Reload"), 6), "reload", UX_ICON_ROTATE_CCW, "Reload", UX_TEXT, false, true)) build(d);
+    char ch[40];
+    snprintf(ch, sizeof ch, "%d change%s", vec_len(d->history) - 1, vec_len(d->history) == 2 ? "" : "s");
+    if (vec_len(d->history) > 1 && ux_button_in(x, ux_cut(&bar, 0, ux_button_w(x, NULL, ch), 10), "changes", NULL, ch, UX_TEXT, d->show_changes, true)) {
+        d->show_changes = !d->show_changes;
+        if (!d->show_changes) diff_with(d, -1);
+    }
+    char info[200];
+    if (d->g.err[0]) snprintf(info, sizeof info, "%s", d->g.err);
+    else snprintf(info, sizeof info, "%d functions, %d statements, %d wires%s (the Code panel's text: it follows)",
+                  d->g.functions, d->g.statements, d->g.nlinks, ed_code_unsaved(d->path) ? ", not saved" : "");
+    ux_text_in(x, bar, info, UX_REGULAR, th->text_sm, th->c[d->g.err[0] ? UX_WARNING : UX_TEXT3], -1);
+    ui2d_rect side = narrow ? ux_cut(&area, 3, 150, 6) : ux_cut(&area, 1, 320, 8);
+    graph(x, d, area);
+    ux_column_begin(x, side);
+    ux_scroll_begin(x, "details", side);
+    ux_push_idi(x, d->sel * 4 + 1000 * (d->sel_tie + 1) + 100000 * (d->sel_comment + 1));   // (each thing picked: its fields their own)
+    details(x, d);
+    ux_pop_id(x);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    return ed_code_unsaved(d->path);      // (unsaved: its tab says so, and its Save is the Code panel's)
+}

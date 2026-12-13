@@ -1,0 +1,228 @@
+// flock: the flock editor (Replay's plugins/flock): .flock files, boids (editor/engine/flock.h: the simulation
+// games use). The flock flies in the middle, inside its field; hold the left button: a goal where the mouse is.
+// Above it: the kinds (birds, fish, bats, bees, sheep: each a set of the settings), Play / Pause (Space), Restart,
+// a predator after the mouse, rocks to fly round. On the right every setting; the flock changes as you drag.
+// Ctrl+Z / Ctrl+Y undo and redo a change; Ctrl+S saves.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+enum { UNDO = 100 };
+
+typedef struct fdoc {
+    flock_def d, saved;
+    flock f;
+    bool playing, predator, rocks, holding;
+    double last;
+    float mx, my;                         // the mouse, in the field (px from its middle)
+    bool mouse_in, goal;
+    ui2d_rect r;
+    float k;                              // screen points a field px
+    flock_def undo[UNDO], redo[UNDO];
+    int nundo, nredo;
+} fdoc;
+
+static const double ROCKS[9] = { -120, -40, 30, 90, 60, 40, 30, -110, 22 };
+
+const char *files(void) { return "flock"; }
+
+void *open(const char *path) {
+    fdoc *d = calloc(1, sizeof *d);
+    char err[200];
+    if (!flock_load(&d->d, path, err, sizeof err)) {
+        char m[300];
+        snprintf(m, sizeof m, "%s (the defaults instead)", err);
+        ed_log(m);
+    }
+    d->saved = d->d;
+    d->playing = true;                    // (it flies at once)
+    flock_init(&d->f, &d->d, 1, -1);
+    d->last = ed_now();
+    return d;
+}
+
+void close(void *p) {
+    fdoc *d = p;
+    flock_free(&d->f);
+    free(d);
+}
+
+bool save(void *p, const char *path) {
+    fdoc *d = p;
+    if (!flock_save(&d->d, path)) return false;
+    d->saved = d->d;
+    return true;
+}
+
+static void push_undo(fdoc *d, const flock_def *was) {
+    if (d->nundo == UNDO) { memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+    d->undo[d->nundo++] = *was;
+    d->nredo = 0;
+}
+
+static void applied(fdoc *d, int count_was) {   // the settings changed: checked; more or fewer boids
+    flock_check(&d->d);
+    if (d->d.count != count_was) flock_resize(&d->f, &d->d, d->d.count);
+}
+
+// its tab, on our widgets (editor/ux): the flock (its bar over it) | the settings (narrow: under it)
+static void paint(ux *x, ui2d_rect r, fdoc *d) {
+    ui2d_ctx *u = ux_ui2d(x);
+    d->r = r;
+    ui2d_rect_fill(u, r, ux_get_theme(x)->radius, (ui2d_color){ 18, 22, 30, 255 });
+    float fw = (float)d->d.field_w, fh = (float)d->d.field_h;
+    float k = fminf((r.w - 24) / fw, (r.h - 24) / fh);
+    if (k <= 0) return;
+    d->k = k;
+    float ox = r.x + r.w / 2, oy = r.y + r.h / 2;
+    ui2d_push_clip(u, r);
+    ui2d_rect field = { ox - fw / 2 * k, oy - fh / 2 * k, fw * k, fh * k };
+    ui2d_rect_fill(u, field, 4, (ui2d_color){ 28, 34, 46, 255 });
+    ui2d_rect_stroke(u, field, 4, 1, (ui2d_color){ 70, 80, 100, 255 });
+    if (d->rocks)
+        for (int i = 0; i < 3; i++)
+            ui2d_circle_fill(u, (ui2d_vec2){ ox + (float)ROCKS[i * 3] * k, oy + (float)ROCKS[i * 3 + 1] * k }, (float)ROCKS[i * 3 + 2] * k, (ui2d_color){ 90, 84, 78, 255 });
+    for (int i = 0; i < d->f.n; i++) {
+        float t[6];
+        unsigned char c[4];
+        flock_look(&d->f, &d->d, i, t, c);
+        ui2d_triangle_fill(u, (ui2d_vec2){ ox + t[0] * k, oy + t[1] * k }, (ui2d_vec2){ ox + t[2] * k, oy + t[3] * k }, (ui2d_vec2){ ox + t[4] * k, oy + t[5] * k },
+                           (ui2d_color){ c[0], c[1], c[2], c[3] });
+    }
+    if (d->mouse_in && d->goal)
+        ui2d_circle_fill(u, (ui2d_vec2){ ox + d->mx * k, oy + d->my * k }, 6, (ui2d_color){ 120, 230, 140, 200 });
+    if (d->mouse_in && d->predator) {
+        ui2d_circle_fill(u, (ui2d_vec2){ ox + d->mx * k, oy + d->my * k }, (float)d->d.flee_radius * k, (ui2d_color){ 230, 80, 70, 30 });
+        ui2d_circle_fill(u, (ui2d_vec2){ ox + d->mx * k, oy + d->my * k }, 7, (ui2d_color){ 230, 80, 70, 255 });
+    }
+    ui2d_pop_clip(u);
+}
+
+static bool slider(ux *x, const char *label, double *v, float lo, float hi, float step) {
+    float f = (float)*v;
+    if (!ux_prop_num(x, label, &f, lo, hi, step)) return false;
+    *v = f;
+    return true;
+}
+
+static bool settings_ui(ux *x, fdoc *d) {
+    flock_def *s = &d->d;
+    bool ch = false;
+    static bool g[4] = { true, true, true, true };
+    if (ux_group_begin(x, "Flock", &g[0])) {
+        ch |= ux_prop_int_in(x, "Boids", &s->count, 0, 2000);
+        ch |= slider(x, "Sees (px)", &s->radius, 4, 200, 1);
+        ch |= slider(x, "Size (px)", &s->size, 1, 30, 0.5f);
+        ux_group_end(x);
+    }
+    if (ux_group_begin(x, "Rules", &g[1])) {
+        ch |= slider(x, "Separation", &s->separation, 0, 5, 0.05f);
+        ch |= slider(x, "Personal space (px)", &s->separation_radius, 1, 100, 1);
+        ch |= slider(x, "Alignment", &s->alignment, 0, 5, 0.05f);
+        ch |= slider(x, "Cohesion", &s->cohesion, 0, 5, 0.05f);
+        ch |= slider(x, "Goal", &s->goal, 0, 5, 0.05f);
+        ch |= slider(x, "Leader", &s->leader, 0, 5, 0.05f);
+        ch |= slider(x, "Wander", &s->wander, 0, 5, 0.05f);
+        ch |= slider(x, "Avoid", &s->avoid, 0, 10, 0.1f);
+        ch |= slider(x, "Flee", &s->flee, 0, 10, 0.1f);
+        ch |= slider(x, "Flee within (px)", &s->flee_radius, 0, 400, 1);
+        ux_group_end(x);
+    }
+    if (ux_group_begin(x, "Speed", &g[2])) {
+        ch |= slider(x, "Slowest (px/s)", &s->min_speed, 0, 500, 1);
+        ch |= slider(x, "Fastest (px/s)", &s->max_speed, 0, 800, 1);
+        ch |= slider(x, "Turning (px/s²)", &s->max_force, 0, 2000, 5);
+        ux_group_end(x);
+    }
+    if (ux_group_begin(x, "Field", &g[3])) {
+        ch |= slider(x, "Width (px)", &s->field_w, 50, 4000, 10);
+        ch |= slider(x, "Height (px)", &s->field_h, 50, 4000, 10);
+        static const char *edges[] = { "none", "bounce", "wrap" };
+        ch |= ux_prop_enum(x, "Edges", edges, 3, &s->edges);
+        ch |= ux_prop_color(x, "Colour", s->color);
+        ch |= ux_prop_color(x, "Colour 2", s->color2);
+        ux_group_end(x);
+    }
+    return ch;
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect r) {
+    fdoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    double now = ed_now(), dt = now - d->last;
+    d->last = now;
+    if (ux_key(x, 'z', true) && d->nundo) {
+        int c = d->d.count;
+        if (d->nredo < UNDO) d->redo[d->nredo++] = d->d;
+        d->d = d->undo[--d->nundo];
+        applied(d, c);
+    }
+    if (ux_key(x, 'y', true) && d->nredo) {
+        int c = d->d.count;
+        if (d->nundo < UNDO) d->undo[d->nundo++] = d->d;
+        d->d = d->redo[--d->nredo];
+        applied(d, c);
+    }
+    bool narrow = r.w < 640;
+    ui2d_rect area = r;
+    ui2d_rect side = narrow ? ux_cut(&area, 3, area.h - 320 > 120 ? area.h - 320 : 120, 10) : ux_cut(&area, 1, 320, 10);
+    // the bar: Kind, Play / Pause, Restart, Predator, Rocks
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    ui2d_rect b = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_LAYERS, "Kind"), 6);
+    if (ux_button_in(x, b, "kind", UX_ICON_LAYERS, "Kind", UX_TEXT, false, true)) ux_menu_open(x, "kinds");
+    if (ux_menu_begin(x, "kinds")) {
+        for (int i = 0; flock_preset_name(i); i++)
+            if (ux_menu_item(x, flock_preset_label(i), NULL)) {   // (the kind's settings, in this field)
+                push_undo(d, &d->d);
+                flock_def was = d->d;
+                flock_preset(&d->d, flock_preset_name(i));
+                d->d.field_w = was.field_w; d->d.field_h = was.field_h; d->d.edges = was.edges;
+                flock_free(&d->f);
+                flock_init(&d->f, &d->d, 1, -1);
+            }
+        ux_menu_end(x);
+    }
+    const char *pl = d->playing ? "Pause" : "Play", *pi = d->playing ? UX_ICON_PAUSE : UX_ICON_PLAY;
+    b = ux_cut(&bar, 0, ux_button_w(x, pi, pl), 6);
+    if (ux_button_in(x, b, "play", pi, pl, UX_TEXT, false, true)) d->playing = !d->playing;
+    b = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_ROTATE_CCW, "Restart"), 10);
+    if (ux_button_in(x, b, "restart", UX_ICON_ROTATE_CCW, "Restart", UX_TEXT, false, true)) { flock_free(&d->f); flock_init(&d->f, &d->d, 1, -1); }
+    b = ux_cut(&bar, 0, ux_check_w(x, "Predator"), 10);
+    ux_check(x, b, "predator", "Predator", &d->predator);
+    b = ux_cut(&bar, 0, ux_check_w(x, "Rocks"), 10);
+    ux_check(x, b, "rocks", "Rocks", &d->rocks);
+    char info[96];
+    snprintf(info, sizeof info, "%d boids; hold the left button: a goal", d->f.n);
+    ux_text_in(x, bar, info, UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    // the flock: the mouse a goal (held) or a predator; space pauses
+    paint(x, area, d);
+    ux_canvas_io io = ux_canvas(x, area, "flock");
+    d->mouse_in = io.hovered && d->k > 0;
+    if (d->mouse_in) {
+        d->mx = (io.mouse.x - area.w / 2) / d->k;
+        d->my = (io.mouse.y - area.h / 2) / d->k;
+    }
+    d->goal = d->mouse_in && io.down && io.button == 0;
+    if (io.hovered && ux_key(x, ' ', false)) d->playing = !d->playing;
+    // the settings (a drag: one undo step)
+    ux_column_begin(x, side);
+    ux_scroll_begin(x, "settings", side);
+    flock_def was = d->d;
+    if (settings_ui(x, d)) {
+        bool down = ux_mouse_down(x, 0);
+        if (!d->holding) push_undo(d, &was);
+        d->holding = down;
+        applied(d, was.count);
+    } else if (!ux_mouse_down(x, 0)) d->holding = false;
+    ux_scroll_end(x);
+    ux_column_end(x);
+    if (d->playing && dt > 0) {
+        double pr[2] = { d->mx, d->my };
+        flock_opts o = { .goal = d->goal, .gx = d->mx, .gy = d->my, .leader = d->goal, .lx = d->mx, .ly = d->my,
+                         .predators = pr, .np = d->mouse_in && d->predator ? 1 : 0, .obstacles = ROCKS, .no = d->rocks ? 3 : 0 };
+        double left = dt > 0.25 ? 0.25 : dt;  // (steps of at most 1/20 s)
+        while (left > 1e-6) { double s2 = left > 0.05 ? 0.05 : left; flock_step(&d->f, &d->d, s2, &o); left -= s2; }
+    }
+    return memcmp(&d->d, &d->saved, sizeof d->d) != 0;
+}

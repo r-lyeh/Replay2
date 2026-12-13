@@ -1,0 +1,546 @@
+// options: the options menu editor (Replay's plugins/options): .options files, a game's settings screen
+// (editor/engine/options.h: the format, and how a game shows it). Left: its outline (tabs, sections, items; pages
+// hold sections of their own: a submenu); a click picks one. Middle: the menu as the game draws it (ui2d, the
+// engine's), to try: click a tab, a value, a slider, or the keys (arrows, Enter, Q / E for tabs, Escape: back,
+// typing in a text box). What you try there changes only the preview. Right: what's picked (the menu's title and
+// size when nothing is). Add: a tab, a section, an item of each kind after what's picked; Up, Down, Delete; Tabs:
+// the tab bar on or off. Ctrl+Z / Ctrl+Y, Ctrl+S.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+enum { UNDO = 64, OUTLINE = 512 };
+enum { E_TAB, E_SECTION, E_ITEM };
+
+typedef struct entry { value *obj, *list; int index, kind, depth; } entry;
+
+typedef struct odoc {
+    char path[1024];
+    value root;
+    opt_menu *menu;
+    char *saved, *undo[UNDO], *redo[UNDO];
+    int nundo, nredo;
+    entry out[OUTLINE];
+    int nout, sel;                        // (sel: -1 the menu itself)
+    value *want;                          // (an object to pick once the outline is made again)
+    char err[256];
+    double last, edited;                  // (typing in a field: one undo step per pause)
+    int edited_sel;
+} odoc;
+
+static const char *TYPES[] = { "bool", "enum", "slider", "text", "key", "button", "page", "language" };
+static const char *BUSES[] = { "(none)", "sfx", "music", "voice" };
+
+const char *files(void) { return "options"; }
+
+static char *text_of(odoc *d) {
+    char *body = value_write(&d->root);
+    const char *head = "// an options menu (plugins/options; editor/engine/options.h: how a game shows it)\n";
+    char *t = malloc(strlen(head) + strlen(body) + 1);
+    strcpy(t, head);
+    strcat(t, body);
+    ed_free(body);
+    return t;
+}
+
+static void refresh(odoc *d) {            // the preview follows the tree
+    char *t = text_of(d);
+    d->err[0] = 0;
+    opt_menu_set(d->menu, t, d->err, sizeof d->err);
+    free(t);
+    if (!opt_menu_is_open(d->menu)) opt_menu_open(d->menu, true);
+}
+
+static void snapshot(odoc *d) {
+    if (d->nundo == UNDO) { free(d->undo[0]); memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+    d->undo[d->nundo++] = text_of(d);
+    for (int i = 0; i < d->nredo; i++) free(d->redo[i]);
+    d->nredo = 0;
+}
+
+static void set_text(odoc *d, const char *t) {
+    value v;
+    char e[160];
+    if (!value_parse(t, &v, e, sizeof e)) return;
+    value_free(&d->root);
+    d->root = v;
+    d->sel = -1;
+    refresh(d);
+}
+
+static void undo_redo(odoc *d, bool redo) {
+    char **from = redo ? d->redo : d->undo, **to = redo ? d->undo : d->redo;
+    int *nf = redo ? &d->nredo : &d->nundo, *nt = redo ? &d->nundo : &d->nredo;
+    if (!*nf) return;
+    if (*nt < UNDO) to[(*nt)++] = text_of(d);
+    char *t = from[--*nf];
+    set_text(d, t);
+    free(t);
+}
+
+void *open(const char *path) {
+    odoc *d = calloc(1, sizeof *d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    int len;
+    char *t = ed_read_file(path, &len);
+    char e[160] = "";
+    if (!t || !value_parse(len ? t : "{}", &d->root, e, sizeof e) || d->root.kind != V_OBJ) {
+        char m[300];
+        snprintf(m, sizeof m, "%s (an empty menu instead)", t ? e : "can't read it");
+        ed_log(m);
+        d->root = value_obj();
+        value_set(&d->root, "title", value_str("Options"));
+        value_set(&d->root, "sections", value_list());
+    }
+    if (t) ed_free(t);
+    d->menu = opt_menu_new();
+    d->sel = -1;
+    refresh(d);
+    d->saved = text_of(d);
+    d->last = ed_now();
+    return d;
+}
+
+void close(void *p) {
+    odoc *d = p;
+    opt_menu_free(d->menu);
+    value_free(&d->root);
+    free(d->saved);
+    for (int i = 0; i < d->nundo; i++) free(d->undo[i]);
+    for (int i = 0; i < d->nredo; i++) free(d->redo[i]);
+    free(d);
+}
+
+bool save(void *p, const char *path) {
+    odoc *d = p;
+    char *t = text_of(d);
+    bool ok = ed_write_file(path, t, (int)strlen(t));
+    if (ok) { free(d->saved); d->saved = t; } else free(t);
+    return ok;
+}
+
+// ---- the outline -------------------------------------------------------------------------------------------------
+
+static void add_entry(odoc *d, value *obj, value *list, int index, int kind, int depth) {
+    if (d->nout < OUTLINE) d->out[d->nout++] = (entry){ obj, list, index, kind, depth };
+}
+
+static void walk_sections(odoc *d, value *secs, int depth) {
+    for (int s = 0; secs && secs->kind == V_LIST && s < secs->count; s++) {
+        value *sec = &secs->items[s];
+        add_entry(d, sec, secs, s, E_SECTION, depth);
+        value *items = value_get(sec, "items");
+        for (int i = 0; items && items->kind == V_LIST && i < items->count; i++) {
+            value *it = &items->items[i];
+            add_entry(d, it, items, i, E_ITEM, depth + 1);
+            if (!strcmp(ed_str(it, "type", ""), "page")) walk_sections(d, value_get(it, "sections"), depth + 2);
+        }
+    }
+}
+
+static void outline(odoc *d) {
+    d->nout = 0;
+    value *tabs = value_get(&d->root, "tabs");
+    if (tabs && tabs->kind == V_LIST)
+        for (int t = 0; t < tabs->count; t++) {
+            add_entry(d, &tabs->items[t], tabs, t, E_TAB, 0);
+            walk_sections(d, value_get(&tabs->items[t], "sections"), 1);
+        }
+    else walk_sections(d, value_get(&d->root, "sections"), 0);
+    if (d->want) {
+        for (int i = 0; i < d->nout; i++) if (d->out[i].obj == d->want) d->sel = i;
+        d->want = NULL;
+    }
+    if (d->sel >= d->nout) d->sel = d->nout - 1;
+}
+
+static value *list_of(value *obj, const char *key) {   // obj's list under key (made when missing)
+    value *l = value_get(obj, key);
+    if (!l || l->kind != V_LIST) l = value_set(obj, key, value_list());
+    return l;
+}
+
+static value new_item(odoc *d, const char *type) {
+    int n = 1;
+    char id[32];
+    for (;; n++) {                        // (an id not taken)
+        snprintf(id, sizeof id, "%s%d", type, n);
+        bool taken = false;
+        for (int i = 0; i < d->nout; i++) if (d->out[i].kind == E_ITEM && !strcmp(ed_str(d->out[i].obj, "id", ""), id)) taken = true;
+        if (!taken) break;
+    }
+    value it = value_obj();
+    value_set(&it, "id", value_str(id));
+    value_set(&it, "type", value_str(type));
+    char label[48];
+    snprintf(label, sizeof label, "New %s", type);
+    value_set(&it, "label", value_str(label));
+    if (!strcmp(type, "bool")) value_set(&it, "default", value_bool(true));
+    else if (!strcmp(type, "enum")) {
+        value l = value_list();
+        value_push(&l, value_str("Low")); value_push(&l, value_str("High"));
+        value_set(&it, "values", l);
+        value_set(&it, "default", value_str("Low"));
+    } else if (!strcmp(type, "slider")) {
+        value_set(&it, "default", value_num(0.5)); value_set(&it, "min", value_num(0)); value_set(&it, "max", value_num(1));
+        value_set(&it, "step", value_num(0.05)); value_set(&it, "percent", value_bool(true));
+    } else if (!strcmp(type, "text")) { value_set(&it, "default", value_str("")); value_set(&it, "maxlen", value_num(16)); }
+    else if (!strcmp(type, "key")) { value_set(&it, "action", value_str("jump")); value_set(&it, "default", value_str("")); }
+    else if (!strcmp(type, "button")) value_set(&it, "action", value_str("close"));
+    else if (!strcmp(type, "page")) {
+        value secs = value_list(), sec = value_obj();
+        value_set(&sec, "name", value_str("More"));
+        value_set(&sec, "items", value_list());
+        value_push(&secs, sec);
+        value_set(&it, "sections", secs);
+    }
+    return it;
+}
+
+static value *first_sections(odoc *d) {   // where a section goes when nothing says
+    value *tabs = value_get(&d->root, "tabs");
+    if (tabs && tabs->kind == V_LIST) {
+        if (!tabs->count) { value t = value_obj(); value_set(&t, "name", value_str("General")); value_set(&t, "sections", value_list()); value_push(tabs, t); }
+        return list_of(&tabs->items[0], "sections");
+    }
+    return list_of(&d->root, "sections");
+}
+
+static void add(odoc *d, int kind, const char *type) {
+    snapshot(d);
+    entry *e = d->sel >= 0 && d->sel < d->nout ? &d->out[d->sel] : NULL;
+    if (kind == E_TAB) {
+        value *tabs = value_get(&d->root, "tabs");
+        if (!tabs || tabs->kind != V_LIST) return;
+        int at = tabs->count;
+        for (int i = d->sel; e && i >= 0; i--) if (d->out[i].kind == E_TAB) { at = d->out[i].index + 1; break; }
+        value t = value_obj();
+        char nm[32];
+        snprintf(nm, sizeof nm, "Tab %d", tabs->count + 1);
+        value_set(&t, "name", value_str(nm));
+        value secs = value_list(), sec = value_obj();
+        value_set(&sec, "name", value_str("General"));
+        value_set(&sec, "items", value_list());
+        value_push(&secs, sec);
+        value_set(&t, "sections", secs);
+        d->want = value_insert(tabs, at, t);
+    } else if (kind == E_SECTION) {
+        value *list = NULL;
+        int at = -1;
+        if (e && e->kind == E_SECTION) { list = e->list; at = e->index + 1; }
+        else if (e && e->kind == E_TAB) list = list_of(e->obj, "sections");
+        else if (e && e->kind == E_ITEM && !strcmp(ed_str(e->obj, "type", ""), "page")) list = list_of(e->obj, "sections");
+        else if (e && e->kind == E_ITEM) { for (int i = d->sel; i >= 0; i--) if (d->out[i].kind == E_SECTION && d->out[i].depth < e->depth) { list = d->out[i].list; at = d->out[i].index + 1; break; } }
+        if (!list) list = first_sections(d);
+        value s = value_obj();
+        value_set(&s, "name", value_str("Section"));
+        value_set(&s, "items", value_list());
+        d->want = value_insert(list, at, s);
+    } else {
+        value *list = NULL;
+        int at = -1;
+        if (e && e->kind == E_ITEM) { list = e->list; at = e->index + 1; }
+        else if (e && e->kind == E_SECTION) list = list_of(e->obj, "items");
+        else if (e && e->kind == E_TAB) { value *secs = list_of(e->obj, "sections"); if (!secs->count) { value s = value_obj(); value_set(&s, "name", value_str("")); value_set(&s, "items", value_list()); value_push(secs, s); } list = list_of(&secs->items[0], "items"); }
+        if (!list) { value *secs = first_sections(d); if (!secs->count) { value s = value_obj(); value_set(&s, "name", value_str("")); value_set(&s, "items", value_list()); value_push(secs, s); } list = list_of(&secs->items[0], "items"); }
+        d->want = value_insert(list, at, new_item(d, type));
+    }
+    refresh(d);
+}
+
+static void move_sel(odoc *d, int dir) {
+    if (d->sel < 0 || d->sel >= d->nout) return;
+    entry *e = &d->out[d->sel];
+    int j = e->index + dir;
+    if (j < 0 || j >= e->list->count) return;
+    snapshot(d);
+    value v = value_take(e->list, e->index);
+    d->want = value_insert(e->list, j, v);
+    refresh(d);
+}
+
+static void delete_sel(odoc *d) {
+    if (d->sel < 0 || d->sel >= d->nout) return;
+    snapshot(d);
+    entry *e = &d->out[d->sel];
+    value v = value_take(e->list, e->index);
+    value_free(&v);
+    d->sel--;
+    refresh(d);
+}
+
+static void toggle_tabs(odoc *d) {        // the tab bar on (its sections in one tab) or off (every tab's sections, one list)
+    snapshot(d);
+    value *tabs = value_get(&d->root, "tabs");
+    if (tabs && tabs->kind == V_LIST) {
+        value all = value_list();
+        for (int t = 0; t < tabs->count; t++) {
+            value *secs = value_get(&tabs->items[t], "sections");
+            while (secs && secs->kind == V_LIST && secs->count) value_push(&all, value_take(secs, 0));
+        }
+        value_del(&d->root, "tabs");
+        value_set(&d->root, "sections", all);
+    } else {
+        value t = value_obj(), tl = value_list();
+        value_set(&t, "name", value_str("General"));
+        value *secs = value_get(&d->root, "sections");
+        value_set(&t, "sections", secs ? value_copy(secs) : value_list());
+        value_push(&tl, t);
+        value_del(&d->root, "sections");
+        value_set(&d->root, "tabs", tl);
+    }
+    d->sel = -1;
+    refresh(d);
+}
+
+// ---- the fields --------------------------------------------------------------------------------------------------
+
+static bool text_field(ux *x, value *o, const char *key, const char *label, const char *placeholder) {
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", ed_str(o, key, ""));
+    (void)placeholder;                    // (ux's fields: no hint yet)
+    if (!ux_prop_text(x, label, buf, sizeof buf)) return false;
+    if (buf[0] || value_get(o, key)) value_set(o, key, value_str(buf));
+    return true;
+}
+static bool num_field(ux *x, value *o, const char *key, const char *label, float def, float lo, float hi, float step) {
+    float f = (float)ed_num(o, key, def);
+    if (!ux_prop_num(x, label, &f, lo, hi, step)) return false;
+    value_set(o, key, value_num(floor(f * 10000.0 + 0.5) / 10000.0));
+    return true;
+}
+static bool bool_field(ux *x, value *o, const char *key, const char *label) {
+    bool b = ed_bool(o, key, false);
+    if (!ux_prop_bool(x, label, &b)) return false;
+    if (b) value_set(o, key, value_bool(true)); else value_del(o, key);
+    return true;
+}
+
+static bool item_fields(ux *x, odoc *d, value *it) {
+    bool ch = false;
+    const char *type = ed_str(it, "type", "bool");
+    int ti = 0;
+    for (int i = 0; i < 8; i++) if (!strcmp(TYPES[i], type)) ti = i;
+    if (ux_prop_enum(x, "Type", TYPES, 8, &ti)) {
+        value n = new_item(d, TYPES[ti]);   // (its kind's fields; its id, label and tip kept)
+        value_set(&n, "id", value_str(ed_str(it, "id", "")));
+        value_set(&n, "label", value_str(ed_str(it, "label", "")));
+        if (ed_str(it, "tip", "")[0]) value_set(&n, "tip", value_str(ed_str(it, "tip", "")));
+        value_free(it);
+        *it = n;
+        return true;
+    }
+    ch |= text_field(x, it, "id", "Id", "its value's name");
+    ch |= text_field(x, it, "label", "Label", "");
+    ch |= text_field(x, it, "tip", "Tip", "a line under the list");
+    type = ed_str(it, "type", "bool");
+    if (!strcmp(type, "bool")) {
+        bool b = ed_bool(it, "default", false);
+        if (ux_prop_bool(x, "Default", &b)) { value_set(it, "default", value_bool(b)); ch = true; }
+        static const char *win[] = { "(none)", "fullscreen" };
+        int w = !strcmp(ed_str(it, "window", ""), "fullscreen");
+        if (ux_prop_enum(x, "Window", win, 2, &w)) { if (w) value_set(it, "window", value_str("fullscreen")); else value_del(it, "window"); ch = true; }
+    } else if (!strcmp(type, "enum")) {
+        char vals[512] = "";               // (its values: one text, commas between)
+        value *vl = value_get(it, "values");
+        for (int i = 0; vl && vl->kind == V_LIST && i < vl->count; i++)
+            if (vl->items[i].kind == V_STR) { if (vals[0]) strncat(vals, ", ", sizeof vals - strlen(vals) - 1); strncat(vals, vl->items[i].s, sizeof vals - strlen(vals) - 1); }
+        if (ux_prop_text(x, "Values", vals, sizeof vals)) {   // (Low, Medium, High)
+            value l = value_list();
+            for (char *s = vals; *s;) {
+                while (*s == ' ') s++;
+                char *e = strchr(s, ',');
+                int n = e ? (int)(e - s) : (int)strlen(s);
+                while (n > 0 && s[n - 1] == ' ') n--;
+                char one[64];
+                snprintf(one, sizeof one, "%.*s", n, s);
+                if (one[0]) value_push(&l, value_str(one));
+                s = e ? e + 1 : s + strlen(s);
+            }
+            value_set(it, "values", l);
+            ch = true;
+        }
+        ch |= text_field(x, it, "default", "Default", "one of its values");
+    } else if (!strcmp(type, "slider")) {
+        ch |= num_field(x, it, "default", "Default", 0, -100000, 100000, 0.01f);
+        ch |= num_field(x, it, "min", "Min", 0, -100000, 100000, 0.01f);
+        ch |= num_field(x, it, "max", "Max", 1, -100000, 100000, 0.01f);
+        ch |= num_field(x, it, "step", "Step", 0.05f, 0, 10000, 0.01f);
+        ch |= num_field(x, it, "deadzone", "Dead zone", 0, 0, 10000, 0.01f);
+        ch |= bool_field(x, it, "percent", "Shown as %");
+        ch |= text_field(x, it, "fmt", "Format", "%.1f");
+        int b = 0;
+        for (int i = 1; i < 4; i++) if (!strcmp(BUSES[i], ed_str(it, "bus", ""))) b = i;
+        if (ux_prop_enum(x, "Sound bus", BUSES, 4, &b)) { if (b) value_set(it, "bus", value_str(BUSES[b])); else value_del(it, "bus"); ch = true; }
+    } else if (!strcmp(type, "text")) {
+        ch |= text_field(x, it, "default", "Default", "");
+        ch |= num_field(x, it, "maxlen", "Longest", 24, 1, 63, 1);
+        ch |= bool_field(x, it, "password", "Hidden (*)");
+    } else if (!strcmp(type, "key")) {
+        ch |= text_field(x, it, "action", "Action", "one of the game's: jump");
+        ch |= text_field(x, it, "default", "Default", "space (none: the game's keys)");
+    } else if (!strcmp(type, "button")) {
+        ch |= text_field(x, it, "action", "Action", "close, reset, apply, discard, or the game's");
+        ch |= text_field(x, it, "text", "Button text", "Go");
+    }
+    if (strcmp(type, "button") && strcmp(type, "page")) ch |= bool_field(x, it, "live", "Live (reported as it moves)");
+    return ch;
+}
+
+static bool fields(ux *x, odoc *d) {
+    if (d->sel < 0 || d->sel >= d->nout) {
+        ux_text(x, "The menu", UX_MEDIUM, ux_get_theme(x)->text, UX_TEXT);
+        bool ch = text_field(x, &d->root, "title", "Title", "Options");
+        value *look = value_get(&d->root, "look");
+        if (!look || look->kind != V_OBJ) {
+            if (ux_button(x, "Its own look")) { value_set(&d->root, "look", value_obj()); return true; }
+            return ch;
+        }
+        ch |= num_field(x, look, "w", "Width", 440, 160, 2000, 1);
+        ch |= num_field(x, look, "h", "Height", 240, 120, 2000, 1);
+        ch |= num_field(x, look, "font_size", "Font size", 14, 6, 64, 1);
+        ch |= num_field(x, look, "row", "Row height", 19, 8, 128, 1);
+        ch |= num_field(x, look, "pad", "Padding", 10, 0, 100, 1);
+        return ch;
+    }
+    entry *e = &d->out[d->sel];
+    if (e->kind == E_TAB) { ux_text(x, "A tab", UX_MEDIUM, ux_get_theme(x)->text, UX_TEXT); return text_field(x, e->obj, "name", "Name", ""); }
+    if (e->kind == E_SECTION) { ux_text(x, "A section", UX_MEDIUM, ux_get_theme(x)->text, UX_TEXT); return text_field(x, e->obj, "name", "Name", "(none: no heading)"); }
+    ux_text(x, "An item", UX_MEDIUM, ux_get_theme(x)->text, UX_TEXT);
+    return item_fields(x, d, e->obj);
+}
+
+// ---- the tab -------------------------------------------------------------------------------------------------
+
+// its tab, on our widgets (editor/ux): the outline | the menu, live | the fields (narrow: outline and fields under)
+static void left(ux *x, odoc *d) {
+    ui2d_rect row = ux_row(x, 0);
+    if (ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, UX_ICON_PLUS, "Add"), 4), "add", UX_ICON_PLUS, "Add", UX_TEXT, false, true)) ux_menu_open(x, "addmenu");
+    if (ux_menu_begin(x, "addmenu")) {
+        if (value_get(&d->root, "tabs") && ux_menu_item(x, "Tab", NULL)) add(d, E_TAB, NULL);
+        if (ux_menu_item(x, "Section", NULL)) add(d, E_SECTION, NULL);
+        ux_menu_separator(x);
+        static const char *labels[] = { "On / off", "List", "Slider", "Text", "Key binding", "Button", "Page (a submenu)", "Language" };
+        for (int i = 0; i < 8; i++) if (ux_menu_item(x, labels[i], NULL)) add(d, E_ITEM, TYPES[i]);
+        ux_menu_end(x);
+    }
+    if (ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, UX_ICON_ARROW_UP, NULL), 2), "up", UX_ICON_ARROW_UP, NULL, UX_TEXT2, false, d->sel >= 0)) move_sel(d, -1);
+    if (ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, UX_ICON_ARROW_DOWN, NULL), 4), "down", UX_ICON_ARROW_DOWN, NULL, UX_TEXT2, false, d->sel >= 0)) move_sel(d, 1);
+    if (ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, NULL, "Delete"), 8), "delete", NULL, "Delete", UX_DANGER, false, d->sel >= 0)) delete_sel(d);
+    bool tabs = value_get(&d->root, "tabs") != NULL;
+    if (ux_check(x, row, "tabs", "Tabs", &tabs)) toggle_tabs(d);
+    if (ux_item_note(x, ed_str(&d->root, "title", "Options"), "the menu", d->sel < 0)) d->sel = -1;
+    for (int i = 0; i < d->nout; i++) {
+        entry *e = &d->out[i];
+        char label[128];
+        const char *name = e->kind == E_ITEM ? ed_str(e->obj, "label", ed_str(e->obj, "id", "?")) : ed_str(e->obj, "name", "");
+        snprintf(label, sizeof label, "%*s%s%s", e->depth * 4, "", name[0] ? name : "(unnamed)",
+                 e->kind == E_ITEM && !strcmp(ed_str(e->obj, "type", ""), "page") ? "  >" : "");
+        const char *kind = e->kind == E_TAB ? "tab" : e->kind == E_SECTION ? "section" : ed_str(e->obj, "type", "?");
+        ux_push_idi(x, i);
+        if (ux_item_note(x, label, kind, i == d->sel)) d->sel = i;
+        ux_pop_id(x);
+    }
+}
+
+static const struct { unsigned key; const char *name; } KEYS[] = {   // SDL's keys -> the menu's names (letters, digits: themselves)
+    { 0x40000052u, "up" }, { 0x40000051u, "down" }, { 0x40000050u, "left" }, { 0x4000004Fu, "right" }, { 13, "return" },
+    { 32, "space" }, { 27, "escape" }, { 8, "backspace" }, { 9, "tab" }, { 0x4000004Bu, "page up" }, { 0x4000004Eu, "page down" },
+    { '-', "-" }, { '.', "." }, { ',', "," },
+};
+
+static void preview(ux *x, odoc *d, ui2d_rect clip) {
+    ui2d_ctx *u = ux_ui2d(x);
+    ui2d_push_clip(u, clip);
+    ui2d_rect_fill_v(u, clip, (ui2d_color){ 30, 34, 48, 255 }, (ui2d_color){ 14, 16, 22, 255 });
+    float mw, mh;
+    opt_menu_size(d->menu, &mw, &mh);
+    float k = fminf((clip.w - 24) / mw, (clip.h - 24) / mh);
+    if (k > 3) k = 3;
+    if (k < 0.2f) k = 0.2f;
+    float cx = clip.x + clip.w / 2, cy = clip.y + clip.h / 2;
+    ux_canvas_io io = ux_canvas(x, clip, "preview");
+    bool over = ux_mouse_over(x, clip);
+    ui2d_vec2 m = ux_mouse(x);
+    bool l = ux_mouse_down(x, 0), r = ux_mouse_down(x, 1);
+    if (over) opt_menu_mouse(d->menu, (m.x - cx) / k, (m.y - cy) / k, l || r, r ? 1 : 0);
+    if (over && !ux_wants_keyboard(x)) {   // the keys, while the mouse is over it (the shift kept for typing)
+        opt_menu_key(d->menu, "left shift", (ux_mods(x) & 2) != 0);
+        char one[2] = { 0, 0 };
+        for (unsigned c = 'a'; c <= 'z'; c++) if (ux_key(x, c, false)) { one[0] = (char)c; opt_menu_key(d->menu, one, true); opt_menu_key(d->menu, one, false); }
+        for (unsigned c = '0'; c <= '9'; c++) if (ux_key(x, c, false)) { one[0] = (char)c; opt_menu_key(d->menu, one, true); opt_menu_key(d->menu, one, false); }
+        for (int i = 0; i < (int)(sizeof KEYS / sizeof KEYS[0]); i++)
+            if (ux_key(x, KEYS[i].key, false)) { opt_menu_key(d->menu, KEYS[i].name, true); opt_menu_key(d->menu, KEYS[i].name, false); }
+    }
+    opt_menu_draw(d->menu, u, ux_face_font(x, UX_MEDIUM, 14), cx, cy, k);
+    if (!opt_menu_is_open(d->menu)) {     // (closed by Back: a click opens it again)
+        const ux_theme *th = ux_get_theme(x);
+        ux_text_in(x, clip, "The menu closed (Back). Click to open it again.", UX_REGULAR, th->text, th->c[UX_TEXT2], 0);
+        if (io.pressed && io.button == 0) opt_menu_open(d->menu, true);
+    }
+    ui2d_pop_clip(u);
+    opt_event ev[16];
+    int n = opt_menu_events(d->menu, ev, 16);
+    for (int i = 0; i < n; i++) {         // (what a game would get: logged)
+        static const char *names[] = { "apply", "change", "button", "reset", "discard", "open", "close" };
+        if (ev[i].kind == OPT_EV_CHANGE || ev[i].kind == OPT_EV_BUTTON || ev[i].kind == OPT_EV_APPLY) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "options preview: %s %s", names[ev[i].kind], ev[i].id);
+            ed_log(msg);
+        }
+    }
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    odoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    double now = ed_now();
+    opt_menu_update(d->menu, now - d->last);
+    d->last = now;
+    outline(d);
+    if (!ux_wants_keyboard(x)) {
+        if (ux_key(x, 'z', true)) undo_redo(d, false);
+        if (ux_key(x, 'y', true)) undo_redo(d, true);
+    }
+    bool narrow = area.w < 900;
+    ui2d_rect lr = { 0, 0, 0, 0 }, fr;
+    if (narrow) fr = ux_cut(&area, 3, area.h * 0.55f > 160 ? area.h * 0.55f : 160, 8);
+    else { lr = ux_cut(&area, 0, 240, 8); fr = ux_cut(&area, 1, 300, 8); }
+    if (!narrow) {
+        ux_column_begin(x, lr);
+        ux_scroll_begin(x, "outline", lr);
+        left(x, d);
+        ux_scroll_end(x);
+        ux_column_end(x);
+    }
+    if (d->err[0]) ux_text_in(x, ux_cut(&area, 2, th->row, 4), d->err, UX_REGULAR, th->text_sm, th->c[UX_WARNING], -1);
+    preview(x, d, area);
+    ux_column_begin(x, fr);
+    ux_scroll_begin(x, "fields", fr);
+    if (narrow) left(x, d);
+    char *before = text_of(d);
+    ux_push_idi(x, d->sel + 1);          // (each entry's fields their own)
+    bool ch = fields(x, d);
+    ux_pop_id(x);
+    if (ch) {
+        bool same = now - d->edited < 1.0 && d->edited_sel == d->sel;
+        d->edited = now;
+        d->edited_sel = d->sel;
+        if (!same && (!d->nundo || strcmp(d->undo[d->nundo - 1], before))) {
+            for (int i = 0; i < d->nredo; i++) free(d->redo[i]);
+            d->nredo = 0;
+            if (d->nundo == UNDO) { free(d->undo[0]); memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+            d->undo[d->nundo++] = before;
+            before = NULL;
+        }
+        refresh(d);
+    }
+    free(before);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    char *now_t = text_of(d);
+    bool dirty = strcmp(now_t, d->saved) != 0;
+    free(now_t);
+    return dirty;
+}

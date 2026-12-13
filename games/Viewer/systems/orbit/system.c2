@@ -1,0 +1,22 @@
+// orbit: the camera round the model (arrows turn, Q / E nearer / farther), slowly by itself while spin is on
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *in = rp_node_at(w, "/data/input"), *view = rp_node_at(w, "/objects/view");
+    double yaw = rp_num(st, "state.yaw"), pitch = rp_num(st, "state.pitch"), dist = rp_num(st, "state.dist");
+    if (rp_bool(st, "state.spin")) yaw += dt * 0.4;
+    if (rp_bool(in, "held.left")) yaw -= dt * 1.5;
+    if (rp_bool(in, "held.right")) yaw += dt * 1.5;
+    if (rp_bool(in, "held.up")) pitch += dt;
+    if (rp_bool(in, "held.down")) pitch -= dt;
+    if (rp_bool(in, "held.q")) dist *= 1 - dt;
+    if (rp_bool(in, "held.e")) dist *= 1 + dt;
+    pitch = fmax(-1.4, fmin(1.4, pitch));
+    dist = fmax(1.2, fmin(40, dist));
+    rp_set_num(st, "state.yaw", yaw);
+    rp_set_num(st, "state.pitch", pitch);
+    rp_set_num(st, "state.dist", dist);
+    rp_set_num(view, "camera3d.eye[0]", sin(yaw) * cos(pitch) * dist);
+    rp_set_num(view, "camera3d.eye[1]", sin(pitch) * dist);
+    rp_set_num(view, "camera3d.eye[2]", cos(yaw) * cos(pitch) * dist);
+}

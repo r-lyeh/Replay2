@@ -1,0 +1,156 @@
+// particles: the particle effect editor (.pfx files; editor/engine/particles.h). The effect plays on the left (drag
+// to move the emitter, right-click: back to the middle, space: pause), its settings on the right; a preset
+// starts from one of Replay's (fire, smoke, sparks...). Saved, a game's `particles: "x.pfx"` plays it.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct effect {
+    fx_def def, saved;                    // what's edited, and what the file has (unsaved: they differ)
+    fx e;                                 // the preview
+    double last;
+    float ex, ey;                         // the emitter, from the canvas' middle
+    bool paused;
+    int preset;
+} effect;
+
+const char *files(void) { return "pfx"; }
+
+void *open(const char *path) {
+    effect *d = calloc(1, sizeof *d);
+    char err[200];
+    if (!fx_load(&d->def, path, err, sizeof err)) { ed_log(err); free(d); return NULL; }
+    d->saved = d->def;
+    fx_init(&d->e, &d->def, 1);
+    d->last = ed_now();
+    return d;
+}
+
+bool save(void *p, const char *path) {
+    effect *d = p;
+    if (!fx_save(&d->def, path)) return false;
+    d->saved = d->def;
+    return true;
+}
+
+void close(void *p) {
+    effect *d = p;
+    fx_free(&d->e);
+    free(d);
+}
+
+// its tab, on our widgets (editor/ux): the preview (its bar over it) | the settings (narrow: under it)
+static void paint(ux *x, ui2d_rect r, effect *d) {
+    ui2d_ctx *u = ux_ui2d(x);
+    ui2d_rect_fill(u, r, ux_get_theme(x)->radius, (ui2d_color){ 24, 26, 32, 255 });
+    ui2d_push_clip(u, r);
+    float cx = r.x + r.w / 2 + d->ex, cy = r.y + r.h / 2 + d->ey;
+    bool add = d->def.blend == FX_ADD;
+    for (int i = 0; i < d->e.n; i++) {
+        fx_look_t l;
+        fx_look(&d->e, i, &l);
+        int a = add ? l.rgba[3] * 3 / 4 + 64 : l.rgba[3];   // (no additive blending here: "add" shows a little brighter)
+        ui2d_color c = { l.rgba[0], l.rgba[1], l.rgba[2], (unsigned char)(a > 255 ? 255 : a) };
+        float px = cx + l.x - d->e.x, py = cy + l.y - d->e.y, s = l.size / 2;
+        if (s <= 0.2f || !c.a) continue;
+        if (d->def.square) ui2d_rect_fill(u, (ui2d_rect){ px - s, py - s, s * 2, s * 2 }, 0, c);
+        else ui2d_circle_fill(u, (ui2d_vec2){ px, py }, s, c);
+    }
+    ui2d_circle_fill(u, (ui2d_vec2){ cx, cy }, 3, (ui2d_color){ 255, 255, 255, 120 });   // the emitter
+    ui2d_pop_clip(u);
+}
+
+static bool pair(ux *x, const char *label, float *v, float lo, float hi) {   // [a, b]: two numbers in a row
+    if (!ux_prop_vec(x, label, v, 2)) return false;
+    for (int i = 0; i < 2; i++) v[i] = v[i] < lo ? lo : v[i] > hi ? hi : v[i];
+    return true;
+}
+
+static bool settings(ux *x, effect *d) {
+    static bool g[6] = { true, true, true, true, true, true };
+    static const char *shapes[3] = { "point", "circle", "box" }, *blends[2] = { "alpha", "add" };
+    fx_def *f = &d->def;
+    bool ch = false;
+    if (ux_group_begin(x, "Emitting", &g[0])) {
+        ch |= ux_prop_num(x, "Rate (a second)", &f->rate, 0, 2000, 1);
+        ch |= ux_prop_int_in(x, "Burst (a cycle)", &f->burst, 0, 5000);
+        ch |= ux_prop_int_in(x, "At most", &f->max, 1, 20000);
+        ch |= ux_prop_num(x, "Cycle (s, 0: forever)", &f->duration, 0, 60, 0.05f);
+        ch |= ux_prop_bool(x, "Loop", &f->loop);
+        ux_group_end(x);
+    }
+    if (ux_group_begin(x, "Shape", &g[1])) {
+        ch |= ux_prop_enum(x, "Shape", shapes, 3, &f->shape);
+        if (f->shape == FX_CIRCLE) ch |= ux_prop_num(x, "Radius", &f->radius, 0, 1000, 0.5f);
+        if (f->shape == FX_BOX) {
+            ch |= ux_prop_num(x, "Width", &f->width, 0, 2000, 1);
+            ch |= ux_prop_num(x, "Height", &f->height, 0, 2000, 1);
+        }
+        ux_group_end(x);
+    }
+    if (ux_group_begin(x, "Motion", &g[2])) {
+        ch |= pair(x, "Life (s)", f->life, 0.01f, 60);
+        ch |= ux_prop_num(x, "Angle (deg)", &f->angle, -360, 360, 1);
+        ch |= ux_prop_num(x, "Spread (+- deg)", &f->spread, 0, 180, 1);
+        ch |= pair(x, "Speed (px/s)", f->speed, -2000, 2000);
+        ch |= pair(x, "Gravity (px/s2)", f->gravity, -3000, 3000);
+        ch |= ux_prop_num(x, "Drag", &f->drag, 0, 20, 0.05f);
+        ch |= pair(x, "Spin (deg/s)", f->spin, -2000, 2000);
+        ux_group_end(x);
+    }
+    if (ux_group_begin(x, "Look", &g[3])) {
+        ch |= pair(x, "Size (start, end)", f->size, 0, 500);
+        ch |= ux_prop_range(x, "Size variety", &f->size_var, 0, 1);
+        ch |= ux_prop_color(x, "Colour (start)", f->color[0]);
+        ch |= ux_prop_color(x, "Colour (end)", f->color[1]);
+        ch |= ux_prop_enum(x, "Blend", blends, 2, &f->blend);
+        ch |= ux_prop_bool(x, "Squares", &f->square);
+        ux_group_end(x);
+    }
+    return ch;
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect r) {
+    effect *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    double now = ed_now();
+    float dt = (float)(now - d->last);
+    d->last = now;
+    if (dt > 0.1f) dt = 0.1f;
+    if (!d->paused) fx_step(&d->e, dt);
+    bool narrow = r.w < 640;
+    ui2d_rect area = r;
+    ui2d_rect side = narrow ? ux_cut(&area, 3, area.h - 260 > 120 ? area.h - 260 : 120, 10) : ux_cut(&area, 1, 330, 10);
+    // the bar: Play / Pause, Restart, Preset, how many
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    const char *pl = d->paused ? "Play" : "Pause", *pi = d->paused ? UX_ICON_PLAY : UX_ICON_PAUSE;
+    ui2d_rect b = ux_cut(&bar, 0, ux_button_w(x, pi, pl), 6);
+    if (ux_button_in(x, b, "play", pi, pl, UX_TEXT, false, true)) d->paused = !d->paused;
+    ux_tip(x, b, "play_tip", "Pause or play (space over the preview)");
+    b = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_ROTATE_CCW, "Restart"), 6);
+    if (ux_button_in(x, b, "restart", UX_ICON_ROTATE_CCW, "Restart", UX_TEXT, false, true)) { fx_free(&d->e); fx_init(&d->e, &d->def, 1); }
+    b = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_SPARKLES, "Preset"), 8);
+    if (ux_button_in(x, b, "preset", UX_ICON_SPARKLES, "Preset", UX_TEXT, false, true)) ux_menu_open(x, "presets");
+    if (ux_menu_begin(x, "presets")) {
+        for (int i = 0; fx_preset_name(i); i++)
+            if (ux_menu_item(x, fx_preset_name(i), NULL)) { fx_preset(&d->def, fx_preset_name(i)); fx_set(&d->e, &d->def); }
+        ux_menu_end(x);
+    }
+    char text[64];
+    snprintf(text, sizeof text, "%d particles", d->e.n);
+    ux_text_in(x, bar, text, UX_REGULAR, th->text_sm, th->c[UX_TEXT2], -1);
+    // the preview: drag the emitter, a right click puts it back, space pauses
+    paint(x, area, d);
+    ux_canvas_io io = ux_canvas(x, area, "preview");
+    if (io.down && io.button == 0) { d->ex = io.mouse.x - area.w / 2; d->ey = io.mouse.y - area.h / 2; }
+    if (io.right_clicked) d->ex = d->ey = 0;
+    if (io.hovered && ux_key(x, ' ', false)) d->paused = !d->paused;
+    d->e.x = d->ex; d->e.y = d->ey;
+    // the settings
+    ux_column_begin(x, side);
+    ux_scroll_begin(x, "settings", side);
+    if (settings(x, d)) { fx_check(&d->def); fx_set(&d->e, &d->def); }
+    ux_scroll_end(x);
+    ux_column_end(x);
+    return memcmp(&d->def, &d->saved, sizeof d->def) != 0;
+}

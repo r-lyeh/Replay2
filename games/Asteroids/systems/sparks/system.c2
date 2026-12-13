@@ -1,0 +1,19 @@
+// sparks: each flies out (lib/space's space_burst made it), slows down, fades, and goes
+#import "replay"
+
+struct transform { double x, y; };
+struct vel { double x, y; };
+
+const char *requires(void) { return "spark transform vel"; }
+
+void run(rp_world *w, rp_node *n, double dt) {
+    transform *x = rp_get(n, transform);
+    vel *v = rp_get(n, vel);
+    double k = fmax(0, 1 - 2.5 * dt);
+    v->x *= k; v->y *= k;
+    x->x += v->x * dt; x->y += v->y * dt;
+    double life = rp_num(n, "spark.life") - dt;
+    rp_set_num(n, "spark.life", life);
+    rp_set_int(n, "image.color[3]", (long long)floor(255 * fmax(0, fmin(1, life / rp_num(n, "spark.max")))));
+    if (life <= 0) rp_remove(w, rp_path(n));
+}

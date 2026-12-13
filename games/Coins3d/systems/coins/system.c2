@@ -1,0 +1,25 @@
+// coins: spin and bob; one the player touches: got (hidden), a point; all of them: won
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *rules = rp_node_at(w, "/data/rules"), *p = rp_node_at(w, "/objects/view/player");
+    double t = rp_num(st, "state.time"), reach = rp_num(rules, "rules.coin_r") + rp_num(rules, "rules.player_r");
+    double px = rp_num(p, "transform3d.x"), pz = rp_num(p, "transform3d.z");
+    rp_node *ns[64];
+    int n = rp_select(w, "/objects/view/coins/*", ns, 64), left = 0;
+    for (int i = 0; i < n; i++) {
+        rp_node *c = ns[i];
+        if (rp_bool(c, "coin.got")) continue;
+        rp_set_num(c, "transform3d.ry", rp_num(c, "transform3d.ry") + dt * 2.5);
+        rp_set_num(c, "transform3d.y", 0.6 + 0.12 * sin(t * 3 + i));
+        double dx = rp_num(c, "transform3d.x") - px, dz = rp_num(c, "transform3d.z") - pz;
+        if (!rp_bool(st, "state.over") && dx * dx + dz * dz < reach * reach) {
+            rp_set_bool(c, "coin.got", true);
+            rp_set_bool(c, "hidden", true);
+            rp_set_int(st, "state.score", rp_int(st, "state.score") + 1);
+            continue;
+        }
+        left++;
+    }
+    if (!left && !rp_bool(st, "state.over")) { rp_set_bool(st, "state.over", true); rp_set_bool(st, "state.won", true); }
+}

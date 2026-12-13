@@ -1,0 +1,15 @@
+.build/
+replay
+replay.exe
+replay2
+replay2.exe
+*.o
+*.obj
+*.pdb
+*.ilk
+test_*.png
+/*.dll
+/*.so
+/*.lib
+/*.exp
+/*.a

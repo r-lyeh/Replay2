@@ -1,0 +1,61 @@
+// rocks: drift, spin, wrap. A shot that hits one splits it in two of the next size (big -> medium -> small ->
+// gone), faster, with sparks. A shot spent on a rock is listed in /data/state's spent, so systems/shots removes it.
+#import "replay"
+#import "space"
+
+struct transform { double x, y, r; };
+struct vel { double x, y; };
+
+static void split(rp_world *w, rp_node *n, rp_node *state, rp_node *rules) {
+    transform *x = rp_get(n, transform);
+    vel *v = rp_get(n, vel);
+    const char *size = rp_str(n, "rock.size");
+    const char *next = rp_str(rules, f"rocks.sizes.{size}.next".data());
+    rp_sound_ex(w, "explosion", *next ? 0.7 : 0.45, 0, *next ? 1 : 1.4);   // (smaller rocks: quieter, higher)
+    space_burst(w, x->x, x->y, *next ? 10 : 6, 40, 180, 0.4, 0.9, 10, 255, 210, 150,
+                (long long)floor(space_rand(state, "seed") * 2147483646) + 1);
+    if (*next) {
+        double speed = fmax(rp_num(rules, "rocks.speed_min"), sqrt(v->x * v->x + v->y * v->y)) * (1.2 + space_rand(state, "seed") * 0.4);
+        double base = atan2(v->y, v->x);
+        if (v->y == 0 && v->x == 0) base = space_rand(state, "seed") * 2 * M_PI;
+        const double turns[2] = { -0.7, 0.7 };
+        for (int i = 0; i < 2; i++) {
+            double a = base + turns[i] + (space_rand(state, "seed") - 0.5) * 0.4;
+            double spin = (space_rand(state, "seed") - 0.5) * 2 * rp_num(rules, "rocks.spin");
+            long long id = rp_int(state, "rocks") + 1;
+            rp_set_int(state, "rocks", id);
+            rp_node *r = rp_spawn(w, f"/entities/rocks/{id}".data(), NULL);
+            rp_set_num(r, "transform.x", x->x); rp_set_num(r, "transform.y", x->y); rp_set_num(r, "transform.r", x->r);
+            rp_set_num(r, "vel.x", cos(a) * speed); rp_set_num(r, "vel.y", sin(a) * speed);
+            rp_set_str(r, "rock.size", next); rp_set_num(r, "rock.spin", spin);
+            double iw = rp_num(rules, f"rocks.sizes.{next}.w".data());
+            rp_set_str(r, "image.value", rp_str(rules, f"rocks.sizes.{next}.image".data()));
+            rp_set_num(r, "image.w", iw); rp_set_num(r, "image.h", iw);
+        }
+    }
+    rp_remove(w, rp_path(n));
+}
+
+const char *requires(void) { return "rock transform vel"; }
+
+void run(rp_world *w, rp_node *n, double dt) {
+    rp_node *rules = rp_node_at(w, "/data/rules"), *state = rp_node_at(w, "/data/state");
+    transform *x = rp_get(n, transform);
+    vel *v = rp_get(n, vel);
+    double aw = rp_num(rules, "arena.w"), ah = rp_num(rules, "arena.h");
+    x->x += v->x * dt; x->y += v->y * dt; x->r += rp_num(n, "rock.spin") * dt;
+    space_wrap(&x->x, &x->y, aw, ah);
+    double r = rp_num(rules, f"rocks.sizes.{rp_str(n, \"rock.size\")}.r".data());
+    rp_node *shots[256];
+    int ns = rp_select(w, "/entities/shots*/*", shots, 256);   // (every player's shots)
+    for (int i = 0; i < ns; i++) {
+        const char *path = rp_path(shots[i]);
+        if (!rp_has(shots[i], "shot") || rp_bool(state, f"spent.{path}".data())) continue;
+        double dx = space_delta(x->x, rp_num(shots[i], "transform.x"), aw), dy = space_delta(x->y, rp_num(shots[i], "transform.y"), ah);
+        if (dx * dx + dy * dy < (r + 4) * (r + 4)) {
+            rp_set_bool(state, f"spent.{path}".data(), true);
+            split(w, n, state, rules);
+            return;
+        }
+    }
+}

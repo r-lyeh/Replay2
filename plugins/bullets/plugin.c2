@@ -1,0 +1,440 @@
+// bullets: the bullet-hell editor (Replay's plugins/bullets; editor/engine/bullets.h plays them, Replay's steps):
+// .bullets files, what a shoot'em up's ships fire (patterns), its ships, the waves they come in and the boss with its
+// phases. Left: the lists (a click picks, + adds, Duplicate, Delete). Middle: the play field. Show pattern: the
+// pattern picked, fired from the top at the player (the orange triangle: drag it, aimed patterns follow it). Show
+// stage: the waves on their paths, then the boss through its phases (it weakens by itself); Time jumps (the stage
+// played again up to there). Right: what's picked. Renaming a pattern or a ship renames it where it's used.
+// Space pauses, Ctrl+Z / Ctrl+Y, Ctrl+S.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+enum { UNDO = 48 };
+enum { LIST_PATTERNS, LIST_SHIPS, LIST_WAVES, LIST_BOSS };
+
+typedef struct bdoc {
+    char path[1024];
+    bul_def *d;
+    char *saved, *undo[UNDO], *redo[UNDO];
+    int nundo, nredo;
+    int list, sel;                        // what's picked: which list, which item
+    int mode;                             // 0 the pattern, 1 the stage
+    bool playing;
+    bul_state st;                         // (Show pattern)
+    bul_stage sg;                         // (Show stage)
+    double t, last, restart_at;
+    float px, py;                         // the player (the field's px)
+    bool dragging;
+    ui2d_rect r;
+    float k;                              // screen points a field px
+    char rename[32];
+} bdoc;
+
+static const char *KINDS[] = { "ring", "fan", "random" };
+static const char *SPRITES[] = { "dot", "spark", "shot" };
+static const char *PATHS[] = { "down", "sine", "dive", "zigzag", "sweep", "arc" };
+
+const char *files(void) { return "bullets"; }
+
+static void restart(bdoc *d) {
+    bul_free(&d->st);
+    bul_stage_free(&d->sg);
+    bul_new(&d->st, 1);
+    bul_stage_new(d->d, &d->sg, 1);
+    double fw, fh;
+    bul_field(d->d, &fw, &fh);
+    if (d->mode == 0 && d->list == LIST_PATTERNS && d->sel < d->d->npatterns) bul_emit(&d->st, d->sel, 0, -fh / 2 + 60, 0);
+    d->t = 0;
+}
+
+static void snapshot(bdoc *d) {
+    if (d->nundo == UNDO) { ed_free(d->undo[0]); memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+    d->undo[d->nundo++] = bul_write(d->d);
+    for (int i = 0; i < d->nredo; i++) ed_free(d->redo[i]);
+    d->nredo = 0;
+}
+static void undo_redo(bdoc *d, bool redo) {
+    char **from = redo ? d->redo : d->undo, **to = redo ? d->undo : d->redo;
+    int *nf = redo ? &d->nredo : &d->nundo, *nt = redo ? &d->nundo : &d->nredo;
+    if (!*nf) return;
+    if (*nt < UNDO) to[(*nt)++] = bul_write(d->d);
+    char *t = from[--*nf], e[100];
+    bul_parse(d->d, t, e, sizeof e);
+    ed_free(t);
+    restart(d);
+}
+
+void *open(const char *path) {
+    bdoc *d = calloc(1, sizeof *d);
+    d->d = calloc(1, sizeof *d->d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    char err[200];
+    if (!bul_load(d->d, path, err, sizeof err)) { char m[300]; snprintf(m, sizeof m, "%s (an empty file instead)", err); ed_log(m); }
+    d->saved = bul_write(d->d);
+    d->playing = true;
+    d->mode = d->d->nwaves ? 1 : 0;       // (a stage: it plays; else the first pattern)
+    double fw, fh;
+    bul_field(d->d, &fw, &fh);
+    d->py = (float)(fh / 2 - 60);
+    d->last = ed_now();
+    restart(d);
+    return d;
+}
+
+void close(void *p) {
+    bdoc *d = p;
+    bul_free(&d->st);
+    bul_stage_free(&d->sg);
+    ed_free(d->saved);
+    for (int i = 0; i < d->nundo; i++) ed_free(d->undo[i]);
+    for (int i = 0; i < d->nredo; i++) ed_free(d->redo[i]);
+    free(d->d);
+    free(d);
+}
+
+bool save(void *p, const char *path) {
+    bdoc *d = p;
+    if (!bul_save(d->d, path)) return false;
+    ed_free(d->saved);
+    d->saved = bul_write(d->d);
+    return true;
+}
+
+// ---- the field ---------------------------------------------------------------------------------------------------
+
+static ui2d_color col(unsigned rgb, float a) { return (ui2d_color){ (unsigned char)(rgb >> 16), (unsigned char)(rgb >> 8), (unsigned char)rgb, (unsigned char)(255 * a) }; }
+
+static void draw_bullets(ui2d_ctx *u, bdoc *d, const bul_state *st, float ox, float oy, float k) {
+    for (int i = 0; i < st->nb; i++) {
+        const bul_bullet *b = &st->b[i];
+        const bul_pattern *p = b->pat >= 0 && b->pat < d->d->npatterns ? &d->d->patterns[b->pat] : NULL;
+        float s = (float)(p ? p->size : 10) * k * 0.5f;
+        ui2d_color c = col(bul_rgb(p ? p->color : "#ff7ab0"), (float)bul_alpha(b));
+        float x = ox + (float)b->x * k, y = oy + (float)b->y * k;
+        if (p && p->sprite == BUL_SHOT) {
+            float ca = cosf((float)b->a * 0.0174533f), sa = sinf((float)b->a * 0.0174533f);
+            ui2d_line(u, (ui2d_vec2){ x - ca * s * 1.4f, y - sa * s * 1.4f }, (ui2d_vec2){ x + ca * s * 1.4f, y + sa * s * 1.4f }, s * 0.8f, c);
+        } else if (p && p->sprite == BUL_SPARK) {
+            ui2d_rect_fill(u, (ui2d_rect){ x - s, y - s * 0.25f, s * 2, s * 0.5f }, 1, c);
+            ui2d_rect_fill(u, (ui2d_rect){ x - s * 0.25f, y - s, s * 0.5f, s * 2 }, 1, c);
+        } else {
+            ui2d_circle_fill(u, (ui2d_vec2){ x, y }, s, c);
+            ui2d_circle_fill(u, (ui2d_vec2){ x, y }, s * 0.45f, (ui2d_color){ 255, 255, 255, c.a });
+        }
+    }
+}
+
+static void paint(ux *x, ui2d_rect r, bdoc *d) {
+    ui2d_ctx *u = ux_ui2d(x);
+    d->r = r;
+    double fw, fh;
+    bul_field(d->d, &fw, &fh);
+    ui2d_rect_fill(u, r, ux_get_theme(x)->radius, (ui2d_color){ 12, 12, 20, 255 });
+    float k = fminf((r.w - 16) / (float)fw, (r.h - 16) / (float)fh);
+    if (k <= 0) return;
+    d->k = k;
+    float ox = r.x + r.w / 2, oy = r.y + r.h / 2;
+    ui2d_rect field = { ox - (float)fw / 2 * k, oy - (float)fh / 2 * k, (float)fw * k, (float)fh * k };
+    ui2d_push_clip(u, field);
+    ui2d_rect_fill(u, field, 0, (ui2d_color){ 18, 20, 34, 255 });
+    for (int i = 0; i < 60; i++) {        // (stars)
+        float sx = (float)((i * 7919) % 1000) / 1000 * (float)fw - (float)fw / 2, sy = fmodf((float)((i * 104729) % 1000) / 1000 * (float)fh + (float)d->t * (20 + i % 3 * 15), (float)fh) - (float)fh / 2;
+        ui2d_rect_fill(u, (ui2d_rect){ ox + sx * k, oy + sy * k, 1.5f, 1.5f }, 0, (ui2d_color){ 120, 130, 170, 160 });
+    }
+    if (d->mode == 1) {
+        for (int i = 0; i < d->sg.nships; i++) {
+            const bul_ship *s = &d->sg.ships[i];
+            float h = (float)s->size * k / 2;
+            ui2d_triangle_fill(u, (ui2d_vec2){ ox + (float)s->x * k, oy + (float)s->y * k + h }, (ui2d_vec2){ ox + (float)s->x * k - h, oy + (float)s->y * k - h * 0.6f },
+                               (ui2d_vec2){ ox + (float)s->x * k + h, oy + (float)s->y * k - h * 0.6f }, (ui2d_color){ 120, 200, 255, 255 });
+        }
+        if (d->sg.has_boss && d->sg.bhp > 0) {
+            float s = (float)d->sg.bsize * k / 2, bx = ox + (float)d->sg.bx * k, by = oy + (float)d->sg.by * k;
+            ui2d_circle_fill(u, (ui2d_vec2){ bx, by }, s, (ui2d_color){ 170, 80, 200, 255 });
+            ui2d_circle_fill(u, (ui2d_vec2){ bx, by }, s * 0.4f, (ui2d_color){ 255, 220, 120, 255 });
+            float frac = (float)(d->sg.bhp / d->sg.bmax);
+            ui2d_rect_fill(u, (ui2d_rect){ field.x + 10, field.y + 8, (field.w - 20) * frac, 5 }, 2, (ui2d_color){ 230, 80, 90, 255 });
+        }
+        draw_bullets(u, d, &d->sg.bul, ox, oy, k);
+    } else draw_bullets(u, d, &d->st, ox, oy, k);
+    ui2d_triangle_fill(u, (ui2d_vec2){ ox + d->px * k, oy + d->py * k - 12 }, (ui2d_vec2){ ox + d->px * k - 9, oy + d->py * k + 8 },
+                       (ui2d_vec2){ ox + d->px * k + 9, oy + d->py * k + 8 }, (ui2d_color){ 255, 160, 60, 255 });
+    ui2d_pop_clip(u);
+}
+
+// ---- the lists and fields ------------------------------------------------------------------------------------
+
+static void rename_refs(bdoc *d, bool pattern, const char *from, const char *to) {
+    bul_def *b = d->d;
+    if (pattern) {
+        for (int i = 0; i < b->npatterns; i++) if (!strcmp(b->patterns[i].split_pattern, from)) snprintf(b->patterns[i].split_pattern, 32, "%s", to);
+        for (int i = 0; i < b->nenemies; i++) if (!strcmp(b->enemies[i].pattern, from)) snprintf(b->enemies[i].pattern, 32, "%s", to);
+        for (int i = 0; i < b->nwaves; i++) if (!strcmp(b->waves[i].pattern, from)) snprintf(b->waves[i].pattern, 32, "%s", to);
+        for (int i = 0; i < b->nphases; i++) for (int k = 0; k < b->phases[i].n; k++) if (!strcmp(b->phases[i].patterns[k], from)) snprintf(b->phases[i].patterns[k], 32, "%s", to);
+    } else for (int i = 0; i < b->nwaves; i++) if (!strcmp(b->waves[i].enemy, from)) snprintf(b->waves[i].enemy, 32, "%s", to);
+}
+
+static void lists(ux *x, bdoc *d) {
+    static const char *tabs[] = { "Patterns", "Ships", "Waves", "Boss" };
+    int was = d->list;
+    ux_segmented(x, ux_row(x, 0), "lists", tabs, 4, &d->list);
+    if (d->list != was) { d->sel = 0; if (d->list == LIST_PATTERNS) { d->mode = 0; restart(d); } }
+    bul_def *b = d->d;
+    int n = d->list == LIST_PATTERNS ? b->npatterns : d->list == LIST_SHIPS ? b->nenemies : d->list == LIST_WAVES ? b->nwaves : b->nphases;
+    for (int i = 0; i < n; i++) {
+        char label[96];
+        if (d->list == LIST_PATTERNS) snprintf(label, sizeof label, "%s  (%s, %d)", b->patterns[i].name, KINDS[b->patterns[i].kind], b->patterns[i].count);
+        else if (d->list == LIST_SHIPS) snprintf(label, sizeof label, "%s  (hp %g, %s)", b->enemies[i].name, b->enemies[i].hp, b->enemies[i].pattern);
+        else if (d->list == LIST_WAVES) snprintf(label, sizeof label, "%gs: %d x %s, %s", b->waves[i].at, b->waves[i].count, b->waves[i].enemy, PATHS[b->waves[i].path]);
+        else snprintf(label, sizeof label, "phase %d: from %g%% hp", i + 1, b->phases[i].hp * 100);
+        ux_push_idi(x, i);
+        if (ux_item(x, label, i == d->sel)) {
+            d->sel = i;
+            if (d->list == LIST_PATTERNS) { d->mode = 0; restart(d); }
+        }
+        ux_pop_id(x);
+    }
+    ui2d_rect row = ux_row(x, 0);
+    {
+        bool can = d->list == LIST_PATTERNS ? n < BUL_PATTERNS : d->list == LIST_SHIPS ? n < BUL_ENEMIES : d->list == LIST_WAVES ? n < BUL_WAVES : n < BUL_PHASES;
+        if (ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, UX_ICON_PLUS, "Add"), 4), "add", UX_ICON_PLUS, "Add", UX_TEXT, false, can)) {
+            snapshot(d);
+            if (d->list == LIST_PATTERNS) { bul_pattern *p = &b->patterns[b->npatterns]; bul_pattern_defaults(p); snprintf(p->name, 32, "pattern%d", b->npatterns + 1); d->sel = b->npatterns++; d->mode = 0; restart(d); }
+            else if (d->list == LIST_SHIPS) { bul_enemy *e = &b->enemies[b->nenemies]; memset(e, 0, sizeof *e); snprintf(e->name, 32, "ship%d", b->nenemies + 1); e->hp = 3; e->size = 40; e->speed = 140; if (b->npatterns) snprintf(e->pattern, 32, "%s", b->patterns[0].name); d->sel = b->nenemies++; }
+            else if (d->list == LIST_WAVES) { bul_wave *w = &b->waves[b->nwaves]; memset(w, 0, sizeof *w); w->count = 3; w->gap = 0.4; w->at = b->nwaves ? b->waves[b->nwaves - 1].at + 4 : 1; if (b->nenemies) snprintf(w->enemy, 32, "%s", b->enemies[0].name); d->sel = b->nwaves++; }
+            else { b->has_boss = true; if (!b->boss_hp) { b->boss_hp = 300; b->boss_size = 150; } bul_phase *ph = &b->phases[b->nphases]; memset(ph, 0, sizeof *ph); ph->hp = b->nphases ? b->phases[b->nphases - 1].hp / 2 : 1; d->sel = b->nphases++; }
+            d->rename[0] = 0;
+        }
+        if (d->list == LIST_PATTERNS && ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, NULL, "Duplicate"), 4), "dup", NULL, "Duplicate", UX_TEXT, false, n && n < BUL_PATTERNS)) {
+            snapshot(d);
+            b->patterns[b->npatterns] = b->patterns[d->sel];
+            char nm[32];
+            snprintf(nm, sizeof nm, "%.24s_2", b->patterns[d->sel].name);
+            snprintf(b->patterns[b->npatterns].name, 32, "%s", nm);
+            d->sel = b->npatterns++;
+            restart(d);
+        }
+        if (ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, NULL, "Delete"), 4), "del", NULL, "Delete", UX_DANGER, false, n != 0)) {
+            snapshot(d);
+            if (d->list == LIST_PATTERNS) { memmove(b->patterns + d->sel, b->patterns + d->sel + 1, (b->npatterns - d->sel - 1) * sizeof *b->patterns); b->npatterns--; }
+            else if (d->list == LIST_SHIPS) { memmove(b->enemies + d->sel, b->enemies + d->sel + 1, (b->nenemies - d->sel - 1) * sizeof *b->enemies); b->nenemies--; }
+            else if (d->list == LIST_WAVES) { memmove(b->waves + d->sel, b->waves + d->sel + 1, (b->nwaves - d->sel - 1) * sizeof *b->waves); b->nwaves--; }
+            else { memmove(b->phases + d->sel, b->phases + d->sel + 1, (b->nphases - d->sel - 1) * sizeof *b->phases); b->nphases--; }
+            if (d->sel > 0) d->sel--;
+            restart(d);
+        }
+    }
+}
+
+static bool numf(ux *x, const char *label, double *v, float lo, float hi, float step) {
+    float f = (float)*v;
+    if (!ux_prop_num(x, label, &f, lo, hi, step)) return false;
+    *v = f;
+    return true;
+}
+
+static int pattern_pick(ux *x, bdoc *d, const char *label, char *name, bool none) {   // a pattern by name -> changed
+    const char *items[BUL_PATTERNS + 1];
+    int n = 0, cur = 0;
+    if (none) items[n++] = "(the ship's)";
+    for (int i = 0; i < d->d->npatterns; i++) { if (!strcmp(d->d->patterns[i].name, name)) cur = n; items[n++] = d->d->patterns[i].name; }
+    if (!n) { ux_prop_label(x, label, "no patterns yet"); return 0; }
+    if (!ux_prop_enum(x, label, items, n, &cur)) return 0;
+    snprintf(name, 32, "%s", none && cur == 0 ? "" : items[cur]);
+    return 1;
+}
+
+static bool name_field(ux *x, bdoc *d, char *name, bool pattern) {
+    if (strcmp(d->rename, name) && !ux_wants_keyboard(x)) snprintf(d->rename, sizeof d->rename, "%s", name);
+    if (ux_prop_text(x, "Name", d->rename, sizeof d->rename) && d->rename[0] && strcmp(d->rename, name)) {   // (typed, Enter or away)
+        if ((pattern ? bul_pattern_of(d->d, d->rename) : bul_enemy_of(d->d, d->rename)) >= 0) return false;   // (taken)
+        rename_refs(d, pattern, name, d->rename);
+        snprintf(name, 32, "%s", d->rename);
+        return true;
+    }
+    return false;
+}
+
+static bool fields(ux *x, bdoc *d) {
+    bul_def *b = d->d;
+    bool ch = false;
+    if (d->list == LIST_PATTERNS && d->sel < b->npatterns) {
+        bul_pattern *p = &b->patterns[d->sel];
+        ch |= name_field(x, d, p->name, true);
+        ch |= ux_prop_enum(x, "Kind", KINDS, 3, &p->kind);
+        ch |= ux_prop_int_in(x, "Count", &p->count, 1, 200);
+        ch |= numf(x, "Spread (deg)", &p->spread, 0, 360, 1);
+        ch |= ux_prop_bool(x, "Aim at the player", &p->aim);
+        if (!p->aim) ch |= numf(x, "Angle (deg)", &p->angle, -360, 360, 1);
+        ch |= numf(x, "Spin (deg/s)", &p->spin, -720, 720, 1);
+        ch |= numf(x, "Rate (volleys/s)", &p->rate, 0.01f, 60, 0.05f);
+        ch |= numf(x, "Volleys (0: forever)", &p->volleys, 0, 200, 1);
+        ch |= numf(x, "Delay (s)", &p->delay, 0, 30, 0.05f);
+        ch |= numf(x, "Speed (px/s)", &p->speed, 0, 1200, 1);
+        ch |= numf(x, "Accel (px/s²)", &p->accel, -1000, 1000, 1);
+        ch |= numf(x, "Curve (deg/s)", &p->curve, -720, 720, 1);
+        ch |= numf(x, "Life (s)", &p->life, 0.1f, 60, 0.1f);
+        ch |= numf(x, "Size (px)", &p->size, 1, 80, 0.5f);
+        unsigned rgb = bul_rgb(p->color);
+        unsigned char c[4] = { (unsigned char)(rgb >> 16), (unsigned char)(rgb >> 8), (unsigned char)rgb, 255 };
+        if (ux_prop_color(x, "Colour", c)) { snprintf(p->color, sizeof p->color, "#%02x%02x%02x", c[0], c[1], c[2]); ch = true; }
+        ch |= ux_prop_enum(x, "Sprite", SPRITES, 3, &p->sprite);
+        ch |= pattern_pick(x, d, "Split into", p->split_pattern, true) != 0;
+        if (p->split_pattern[0]) ch |= numf(x, "Split at (s)", &p->split_at, 0, 30, 0.05f);
+    } else if (d->list == LIST_SHIPS && d->sel < b->nenemies) {
+        bul_enemy *e = &b->enemies[d->sel];
+        ch |= name_field(x, d, e->name, false);
+        ch |= numf(x, "HP", &e->hp, 1, 1000, 1);
+        ch |= numf(x, "Score", &e->score, 0, 100000, 10);
+        ch |= numf(x, "Size (px)", &e->size, 4, 400, 1);
+        ch |= numf(x, "Speed (px/s)", &e->speed, 0, 800, 1);
+        ch |= pattern_pick(x, d, "Fires", e->pattern, false) != 0;
+    } else if (d->list == LIST_WAVES && d->sel < b->nwaves) {
+        bul_wave *w = &b->waves[d->sel];
+        ch |= numf(x, "At (s)", &w->at, 0, 600, 0.1f);
+        const char *ships[BUL_ENEMIES];
+        int ns = 0, cur = 0;
+        for (int i = 0; i < b->nenemies; i++) { if (!strcmp(b->enemies[i].name, w->enemy)) cur = ns; ships[ns++] = b->enemies[i].name; }
+        if (ns && ux_prop_enum(x, "Ship", ships, ns, &cur)) { snprintf(w->enemy, 32, "%s", ships[cur]); ch = true; }
+        ch |= ux_prop_int_in(x, "Count", &w->count, 1, 100);
+        ch |= numf(x, "Gap (s)", &w->gap, 0, 10, 0.05f);
+        ch |= ux_prop_enum(x, "Path", PATHS, 6, &w->path);
+        ch |= numf(x, "X", &w->x, -2000, 2000, 1);
+        ch |= ux_prop_bool(x, "Its own height", &w->has_y);
+        if (w->has_y) ch |= numf(x, "Y", &w->y, -2000, 2000, 1);
+        ch |= numf(x, "Spacing (px)", &w->spacing, -400, 400, 1);
+        ch |= ux_prop_bool(x, "Mirrored", &w->mirror);
+        ch |= pattern_pick(x, d, "Fires", w->pattern, true) != 0;
+    } else if (d->list == LIST_BOSS) {
+        ch |= ux_prop_bool(x, "A boss", &b->has_boss);
+        if (b->has_boss) {
+            ch |= numf(x, "HP", &b->boss_hp, 1, 100000, 10);
+            ch |= numf(x, "Size (px)", &b->boss_size, 10, 600, 1);
+            ch |= numf(x, "Score", &b->boss_score, 0, 1000000, 100);
+            if (d->sel < b->nphases) {
+                bul_phase *ph = &b->phases[d->sel];
+                char t[64];
+                snprintf(t, sizeof t, "Phase %d", d->sel + 1);
+                ux_text(x, t, UX_MEDIUM, ux_get_theme(x)->text, UX_TEXT);
+                ch |= numf(x, "From (part of its hp)", &ph->hp, 0, 1, 0.01f);
+                for (int k = 0; k < ph->n; k++) {
+                    ux_push_idi(x, k);
+                    char lab[32];
+                    snprintf(lab, sizeof lab, "Fires %d", k + 1);
+                    ch |= pattern_pick(x, d, lab, ph->patterns[k], false) != 0;
+                    ux_pop_id(x);
+                }
+                ui2d_rect pr = ux_row(x, 0);
+                if (ux_button_in(x, ux_cut(&pr, 0, ux_button_w(x, NULL, "+ pattern"), 4), "padd", NULL, "+ pattern", UX_TEXT, false, ph->n < BUL_PHASE_PATTERNS && b->npatterns)) { snprintf(ph->patterns[ph->n++], 32, "%s", b->patterns[0].name); ch = true; }
+                if (ux_button_in(x, ux_cut(&pr, 0, ux_button_w(x, NULL, "- pattern"), 4), "pdel", NULL, "- pattern", UX_TEXT, false, ph->n > 0)) { ph->n--; ch = true; }
+            }
+        }
+    }
+    ux_separator(x);
+    ch |= ux_prop_bool(x, "Its own play field", &b->has_field);
+    if (b->has_field) { ch |= numf(x, "Field width", &b->field_w, 160, 4000, 10); ch |= numf(x, "Field height", &b->field_h, 120, 4000, 10); }
+    return ch;
+}
+
+static void run_to(bdoc *d, double t) {   // the stage played again up to t
+    restart(d);
+    while (d->t < t) {
+        double dt = 1.0 / 60;
+        if (d->mode == 1) { bul_stage_step(d->d, &d->sg, dt, d->px, d->py); if (d->sg.has_boss) d->sg.bhp -= d->sg.bmax / 25 * dt; }
+        else bul_step(d->d, &d->st, dt, d->px, d->py);
+        d->t += dt;
+    }
+}
+
+// its tab, on our widgets (editor/ux): the lists | the field (its bar over it) | the fields (narrow: lists and fields under)
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    bdoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    double now = ed_now(), dt = now - d->last;
+    d->last = now;
+    if (!ux_wants_keyboard(x)) {
+        if (ux_key(x, 'z', true)) undo_redo(d, false);
+        if (ux_key(x, 'y', true)) undo_redo(d, true);
+        if (ux_key(x, ' ', false)) d->playing = !d->playing;
+    }
+    if (d->playing && dt > 0) {
+        double left = dt > 0.1 ? 0.1 : dt;
+        while (left > 1e-6) {
+            double s = left > 1.0 / 60 ? 1.0 / 60 : left;
+            if (d->mode == 1) {
+                bul_stage_step(d->d, &d->sg, s, d->px, d->py);
+                if (d->sg.has_boss) d->sg.bhp -= d->sg.bmax / 25 * s;   // (it weakens by itself: a phase every few seconds)
+                if (d->sg.mode == BUL_DONE_MODE && d->sg.t > d->restart_at + 3) restart(d);
+                if (d->sg.mode != BUL_DONE_MODE) d->restart_at = d->sg.t;
+            } else {
+                bul_step(d->d, &d->st, s, d->px, d->py);
+                if (!d->st.nem && !d->st.nb) restart(d);   // (a pattern that ends: again)
+            }
+            d->t += s;
+            left -= s;
+        }
+    }
+    bool narrow = area.w < 900;
+    ui2d_rect lr = { 0, 0, 0, 0 }, fr;
+    if (narrow) fr = ux_cut(&area, 3, area.h - 320 > 160 ? area.h - 320 : 160, 8);
+    else { lr = ux_cut(&area, 0, 230, 8); fr = ux_cut(&area, 1, 290, 8); }
+    if (!narrow) {
+        ux_column_begin(x, lr);
+        ux_scroll_begin(x, "lists", lr);
+        lists(x, d);
+        ux_scroll_end(x);
+        ux_column_end(x);
+    }
+    // the bar: Show pattern / stage, Play / Pause, Restart, what's happening; the stage's time
+    static const char *modes[] = { "Show pattern", "Show stage" };
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    int m = d->mode;
+    if (ux_segmented(x, ux_cut(&bar, 0, ux_segmented_w(x, modes, 2), 8), "mode", modes, 2, &m) && m != d->mode) { d->mode = m; restart(d); }
+    const char *pl = d->playing ? "Pause" : "Play", *pi = d->playing ? UX_ICON_PAUSE : UX_ICON_PLAY;
+    if (ux_button_in(x, ux_cut(&bar, 0, ux_button_w(x, pi, pl), 6), "play", pi, pl, UX_TEXT, false, true)) d->playing = !d->playing;
+    if (ux_button_in(x, ux_cut(&bar, 0, ux_button_w(x, UX_ICON_ROTATE_CCW, "Restart"), 10), "restart", UX_ICON_ROTATE_CCW, "Restart", UX_TEXT, false, true)) restart(d);
+    char info[128];
+    const bul_state *st = d->mode ? &d->sg.bul : &d->st;
+    if (d->mode == 1) snprintf(info, sizeof info, "%.1f s, %d bullets, %d ships%s", d->t, st->nb, d->sg.nships,
+                               d->sg.mode == BUL_BOSS_MODE ? ", the boss" : d->sg.mode == BUL_DONE_MODE ? ", done" : "");
+    else snprintf(info, sizeof info, "%.1f s, %d bullets", d->t, st->nb);
+    ux_text_in(x, bar, info, UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    if (d->mode == 1) {
+        float t = (float)d->t;
+        if (ux_slider(x, "time", ux_cut(&area, 2, th->row, 6), &t, 0, 90) && ux_mouse_down(x, 0)) run_to(d, t);
+    }
+    // the field: drag the player
+    paint(x, area, d);
+    ux_canvas_io io = ux_canvas(x, area, "field");
+    d->dragging = io.down && io.button == 0;
+    if (d->dragging && d->k > 0) {
+        double fw, fh;
+        bul_field(d->d, &fw, &fh);
+        d->px = fmaxf(-(float)fw / 2, fminf((float)fw / 2, (io.mouse.x - area.w / 2) / d->k));
+        d->py = fmaxf(-(float)fh / 2, fminf((float)fh / 2, (io.mouse.y - area.h / 2) / d->k));
+    }
+    // the fields (a change: an undo step)
+    ux_column_begin(x, fr);
+    ux_scroll_begin(x, "fields", fr);
+    if (narrow) lists(x, d);
+    char *before = bul_write(d->d);
+    ux_push_idi(x, d->list * 1000 + d->sel);   // (each item's fields their own)
+    bool ch = fields(x, d);
+    ux_pop_id(x);
+    if (ch) {
+        if (!d->nundo || strcmp(d->undo[d->nundo - 1], before)) {
+            if (d->nundo == UNDO) { ed_free(d->undo[0]); memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+            d->undo[d->nundo++] = before;
+            before = NULL;
+        }
+        if (d->mode == 0) restart(d);
+    }
+    if (before) ed_free(before);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    char *now_t = bul_write(d->d);
+    bool dirty = strcmp(now_t, d->saved) != 0;
+    ed_free(now_t);
+    return dirty;
+}

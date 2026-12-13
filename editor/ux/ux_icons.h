@@ -1,0 +1,343 @@
+// ux_icons.h: icons for our widgets (editor/ux): Lucide's (ISC license, https://lucide.dev), as the font
+// editor/ui2d/fonts/Lucide.ttf has them (U+E038..E596): a string each, drawn with the icons face (UX_ICONS).
+// UX_ICONS_EACH(X): the list, X(name, string) each (plugins get them as #defines: editor/plugins.c).
+#pragma once
+
+#define UX_ICONS_EACH(X) \
+    X(CHECK, "\xee\x81\xac") \
+    X(X, "\xee\x86\xb2") \
+    X(PLUS, "\xee\x84\xbd") \
+    X(MINUS, "\xee\x84\x9c") \
+    X(CHEVRON_DOWN, "\xee\x81\xad") \
+    X(CHEVRON_UP, "\xee\x81\xb0") \
+    X(CHEVRON_LEFT, "\xee\x81\xae") \
+    X(CHEVRON_RIGHT, "\xee\x81\xaf") \
+    X(CHEVRONS_UP_DOWN, "\xee\x88\x91") \
+    X(CHEVRONS_LEFT, "\xee\x81\xb2") \
+    X(CHEVRONS_RIGHT, "\xee\x81\xb3") \
+    X(SEARCH, "\xee\x85\x91") \
+    X(SETTINGS, "\xee\x85\x94") \
+    X(USER, "\xee\x86\x9f") \
+    X(USERS, "\xee\x86\xa4") \
+    X(HOUSE, "\xee\x83\xb5") \
+    X(BELL, "\xee\x81\x99") \
+    X(MAIL, "\xee\x84\x8f") \
+    X(CALENDAR, "\xee\x81\xa3") \
+    X(CLOCK, "\xee\x82\x87") \
+    X(TRASH_2, "\xee\x86\x8e") \
+    X(PENCIL, "\xee\x87\xb9") \
+    X(COPY, "\xee\x82\x9e") \
+    X(CHECK_CHECK, "\xee\x8e\x8e") \
+    X(EYE, "\xee\x82\xba") \
+    X(EYE_OFF, "\xee\x82\xbb") \
+    X(LOCK, "\xee\x84\x8b") \
+    X(UNLOCK, "\xee\x84\x8c") \
+    X(STAR, "\xee\x85\xb6") \
+    X(HEART, "\xee\x83\xb2") \
+    X(INFO, "\xee\x83\xb9") \
+    X(CIRCLE_ALERT, "\xee\x81\xb7") \
+    X(TRIANGLE_ALERT, "\xee\x86\x93") \
+    X(CIRCLE_CHECK, "\xee\x88\xa6") \
+    X(CIRCLE_X, "\xee\x82\x84") \
+    X(CIRCLE_HELP, "\xee\x82\x82") \
+    X(ELLIPSIS, "\xee\x82\xb6") \
+    X(ELLIPSIS_VERTICAL, "\xee\x82\xb7") \
+    X(MENU, "\xee\x84\x95") \
+    X(PANEL_LEFT, "\xee\x84\xaa") \
+    X(SUN, "\xee\x85\xb8") \
+    X(MOON, "\xee\x84\x9e") \
+    X(MONITOR, "\xee\x84\x9d") \
+    X(DOWNLOAD, "\xee\x82\xb2") \
+    X(UPLOAD, "\xee\x86\x9e") \
+    X(FILE, "\xee\x83\x80") \
+    X(FOLDER, "\xee\x83\x97") \
+    X(FOLDER_OPEN, "\xee\x89\x87") \
+    X(IMAGE, "\xee\x83\xb6") \
+    X(LINK, "\xee\x84\x82") \
+    X(EXTERNAL_LINK, "\xee\x82\xb9") \
+    X(LOG_OUT, "\xee\x84\x8e") \
+    X(LOG_IN, "\xee\x84\x8d") \
+    X(ARROW_RIGHT, "\xee\x81\x89") \
+    X(ARROW_LEFT, "\xee\x81\x88") \
+    X(ARROW_UP, "\xee\x81\x8a") \
+    X(ARROW_DOWN, "\xee\x81\x82") \
+    X(ARROW_UP_RIGHT, "\xee\x81\x8d") \
+    X(REFRESH_CW, "\xee\x85\x85") \
+    X(ROTATE_CCW, "\xee\x85\x88") \
+    X(FILTER, "\xee\x83\x9c") \
+    X(SLIDERS_HORIZONTAL, "\xee\x8a\x9a") \
+    X(GRIP_VERTICAL, "\xee\x83\xab") \
+    X(LAYOUT_DASHBOARD, "\xee\x87\x81") \
+    X(CHART_BAR, "\xee\x8a\xa2") \
+    X(CHART_LINE, "\xee\x8a\xa5") \
+    X(CHART_PIE, "\xee\x81\xab") \
+    X(INBOX, "\xee\x83\xb7") \
+    X(SEND, "\xee\x85\x92") \
+    X(MESSAGE_SQUARE, "\xee\x84\x97") \
+    X(BOOKMARK, "\xee\x81\xa0") \
+    X(TAG, "\xee\x85\xbf") \
+    X(ZAP, "\xee\x86\xb4") \
+    X(SPARKLES, "\xee\x90\x92") \
+    X(SHIELD, "\xee\x85\x98") \
+    X(CREDIT_CARD, "\xee\x82\xaa") \
+    X(GLOBE, "\xee\x83\xa8") \
+    X(MAP_PIN, "\xee\x84\x91") \
+    X(PHONE, "\xee\x84\xb3") \
+    X(PLAY, "\xee\x84\xbc") \
+    X(PAUSE, "\xee\x84\xae") \
+    X(SQUARE_TERMINAL, "\xee\x88\x8a") \
+    X(CODE, "\xee\x82\x93") \
+    X(TERMINAL, "\xee\x86\x81") \
+    X(COMMAND, "\xee\x82\x9a") \
+    X(KEYBOARD, "\xee\x8a\x84") \
+    X(SAVE, "\xee\x85\x8d") \
+    X(SHARE_2, "\xee\x85\x96") \
+    X(CLOUD, "\xee\x82\x88") \
+    X(DATABASE, "\xee\x82\xad") \
+    X(SERVER, "\xee\x85\x93") \
+    X(CPU, "\xee\x82\xa9") \
+    X(WIFI, "\xee\x86\xae") \
+    X(BATTERY, "\xee\x81\x93") \
+    X(VOLUME_2, "\xee\x86\xab") \
+    X(VOLUME_X, "\xee\x86\xac") \
+    X(MIC, "\xee\x84\x98") \
+    X(CAMERA, "\xee\x81\xa4") \
+    X(VIDEO, "\xee\x86\xa5") \
+    X(MUSIC, "\xee\x84\xa2") \
+    X(PALETTE, "\xee\x87\x9d") \
+    X(TYPE, "\xee\x86\x98") \
+    X(BOLD, "\xee\x81\x9d") \
+    X(ITALIC, "\xee\x83\xbb") \
+    X(UNDERLINE, "\xee\x86\x9a") \
+    X(ALIGN_LEFT, "\xee\x86\x85") \
+    X(LIST, "\xee\x84\x86") \
+    X(LIST_CHECKS, "\xee\x87\x90") \
+    X(GRID_3X3, "\xee\x83\xa9") \
+    X(MAXIMIZE_2, "\xee\x84\x93") \
+    X(MINIMIZE_2, "\xee\x84\x9b") \
+    X(MOVE, "\xee\x84\xa1") \
+    X(ZOOM_IN, "\xee\x86\xb6") \
+    X(ZOOM_OUT, "\xee\x86\xb7") \
+    X(UNDO_2, "\xee\x8a\xa1") \
+    X(REDO_2, "\xee\x8a\xa0") \
+    X(LOADER_CIRCLE, "\xee\x84\x8a") \
+    X(CIRCLE_DOT, "\xee\x8d\x85") \
+    X(DOT, "\xee\x91\x8f") \
+    X(PLUS_CIRCLE, "\xee\x82\x81") \
+    X(PACKAGE, "\xee\x84\xa9") \
+    X(BOX, "\xee\x81\xa1") \
+    X(LAYERS, "\xee\x94\xa9") \
+    X(GIT_BRANCH, "\xee\x83\xa2") \
+    X(ACTIVITY, "\xee\x80\xb8") \
+    X(TRENDING_UP, "\xee\x86\x91") \
+    X(TRENDING_DOWN, "\xee\x86\x90") \
+    X(DOLLAR_SIGN, "\xee\x82\xb1") \
+    X(SHOPPING_CART, "\xee\x85\x9c") \
+    X(WALLET, "\xee\x88\x84") \
+    X(BRIEFCASE, "\xee\x81\xa2") \
+    X(BUILDING_2, "\xee\x8a\x90") \
+    X(FLAG, "\xee\x83\x91") \
+    X(GIFT, "\xee\x83\xa1") \
+    X(AWARD, "\xee\x81\x8f") \
+    X(THUMBS_UP, "\xee\x86\x8a") \
+    X(THUMBS_DOWN, "\xee\x86\x89") \
+    X(SMILE, "\xee\x85\xa4") \
+    X(AT_SIGN, "\xee\x81\x8e") \
+    X(HASH, "\xee\x83\xaf") \
+    X(PERCENT, "\xee\x84\xb2") \
+    X(PAPERCLIP, "\xee\x84\xad") \
+    X(PRINTER, "\xee\x85\x81") \
+    X(SCISSORS, "\xee\x85\x8e") \
+    X(CLIPBOARD, "\xee\x82\x85") \
+    X(FILE_TEXT, "\xee\x83\x8c") \
+    X(NOTEBOOK_PEN, "\xee\x96\x96") \
+    X(SQUARE_PEN, "\xee\x85\xb2") \
+    X(BADGE_CHECK, "\xee\x89\x81") \
+    X(CIRCLE_USER, "\xee\x91\xa1") \
+    X(USER_PLUS, "\xee\x86\xa2") \
+    X(KEY_ROUND, "\xee\x92\xa3") \
+    X(FINGERPRINT, "\xee\x8b\x8b") \
+    X(BUG, "\xee\x88\x8c") \
+    X(ROCKET, "\xee\x8a\x86") \
+    X(TARGET, "\xee\x86\x80") \
+    X(COMPASS, "\xee\x82\x9b") \
+    X(HISTORY, "\xee\x87\xb5") \
+    X(ARCHIVE, "\xee\x81\x81") \
+    X(CIRCLE, "\xee\x81\xb6") \
+    X(SQUARE_CHECK, "\xee\x95\x99") \
+    X(SQUARE, "\xee\x85\xa7") \
+    X(SKIP_BACK, "\xee\x85\x9f") \
+    X(SKIP_FORWARD, "\xee\x85\xa0") \
+    X(SHUFFLE, "\xee\x85\x9e") \
+    X(REPEAT, "\xee\x85\x86") \
+    X(RADIO, "\xee\x85\x82") \
+    X(AUDIO_LINES, "\xee\x95\x9a")
+
+#define UX_ICON_CHECK                          "\xee\x81\xac"
+#define UX_ICON_X                              "\xee\x86\xb2"
+#define UX_ICON_PLUS                           "\xee\x84\xbd"
+#define UX_ICON_MINUS                          "\xee\x84\x9c"
+#define UX_ICON_CHEVRON_DOWN                   "\xee\x81\xad"
+#define UX_ICON_CHEVRON_UP                     "\xee\x81\xb0"
+#define UX_ICON_CHEVRON_LEFT                   "\xee\x81\xae"
+#define UX_ICON_CHEVRON_RIGHT                  "\xee\x81\xaf"
+#define UX_ICON_CHEVRONS_UP_DOWN               "\xee\x88\x91"
+#define UX_ICON_CHEVRONS_LEFT                  "\xee\x81\xb2"
+#define UX_ICON_CHEVRONS_RIGHT                 "\xee\x81\xb3"
+#define UX_ICON_SEARCH                         "\xee\x85\x91"
+#define UX_ICON_SETTINGS                       "\xee\x85\x94"
+#define UX_ICON_USER                           "\xee\x86\x9f"
+#define UX_ICON_USERS                          "\xee\x86\xa4"
+#define UX_ICON_HOUSE                          "\xee\x83\xb5"
+#define UX_ICON_BELL                           "\xee\x81\x99"
+#define UX_ICON_MAIL                           "\xee\x84\x8f"
+#define UX_ICON_CALENDAR                       "\xee\x81\xa3"
+#define UX_ICON_CLOCK                          "\xee\x82\x87"
+#define UX_ICON_TRASH_2                        "\xee\x86\x8e"
+#define UX_ICON_PENCIL                         "\xee\x87\xb9"
+#define UX_ICON_COPY                           "\xee\x82\x9e"
+#define UX_ICON_CHECK_CHECK                    "\xee\x8e\x8e"
+#define UX_ICON_EYE                            "\xee\x82\xba"
+#define UX_ICON_EYE_OFF                        "\xee\x82\xbb"
+#define UX_ICON_LOCK                           "\xee\x84\x8b"
+#define UX_ICON_UNLOCK                         "\xee\x84\x8c"
+#define UX_ICON_STAR                           "\xee\x85\xb6"
+#define UX_ICON_HEART                          "\xee\x83\xb2"
+#define UX_ICON_INFO                           "\xee\x83\xb9"
+#define UX_ICON_CIRCLE_ALERT                   "\xee\x81\xb7"
+#define UX_ICON_TRIANGLE_ALERT                 "\xee\x86\x93"
+#define UX_ICON_CIRCLE_CHECK                   "\xee\x88\xa6"
+#define UX_ICON_CIRCLE_X                       "\xee\x82\x84"
+#define UX_ICON_CIRCLE_HELP                    "\xee\x82\x82"
+#define UX_ICON_ELLIPSIS                       "\xee\x82\xb6"
+#define UX_ICON_ELLIPSIS_VERTICAL              "\xee\x82\xb7"
+#define UX_ICON_MENU                           "\xee\x84\x95"
+#define UX_ICON_PANEL_LEFT                     "\xee\x84\xaa"
+#define UX_ICON_SUN                            "\xee\x85\xb8"
+#define UX_ICON_MOON                           "\xee\x84\x9e"
+#define UX_ICON_MONITOR                        "\xee\x84\x9d"
+#define UX_ICON_DOWNLOAD                       "\xee\x82\xb2"
+#define UX_ICON_UPLOAD                         "\xee\x86\x9e"
+#define UX_ICON_FILE                           "\xee\x83\x80"
+#define UX_ICON_FOLDER                         "\xee\x83\x97"
+#define UX_ICON_FOLDER_OPEN                    "\xee\x89\x87"
+#define UX_ICON_IMAGE                          "\xee\x83\xb6"
+#define UX_ICON_LINK                           "\xee\x84\x82"
+#define UX_ICON_EXTERNAL_LINK                  "\xee\x82\xb9"
+#define UX_ICON_LOG_OUT                        "\xee\x84\x8e"
+#define UX_ICON_LOG_IN                         "\xee\x84\x8d"
+#define UX_ICON_ARROW_RIGHT                    "\xee\x81\x89"
+#define UX_ICON_ARROW_LEFT                     "\xee\x81\x88"
+#define UX_ICON_ARROW_UP                       "\xee\x81\x8a"
+#define UX_ICON_ARROW_DOWN                     "\xee\x81\x82"
+#define UX_ICON_ARROW_UP_RIGHT                 "\xee\x81\x8d"
+#define UX_ICON_REFRESH_CW                     "\xee\x85\x85"
+#define UX_ICON_ROTATE_CCW                     "\xee\x85\x88"
+#define UX_ICON_FILTER                         "\xee\x83\x9c"
+#define UX_ICON_SLIDERS_HORIZONTAL             "\xee\x8a\x9a"
+#define UX_ICON_GRIP_VERTICAL                  "\xee\x83\xab"
+#define UX_ICON_LAYOUT_DASHBOARD               "\xee\x87\x81"
+#define UX_ICON_CHART_BAR                      "\xee\x8a\xa2"
+#define UX_ICON_CHART_LINE                     "\xee\x8a\xa5"
+#define UX_ICON_CHART_PIE                      "\xee\x81\xab"
+#define UX_ICON_INBOX                          "\xee\x83\xb7"
+#define UX_ICON_SEND                           "\xee\x85\x92"
+#define UX_ICON_MESSAGE_SQUARE                 "\xee\x84\x97"
+#define UX_ICON_BOOKMARK                       "\xee\x81\xa0"
+#define UX_ICON_TAG                            "\xee\x85\xbf"
+#define UX_ICON_ZAP                            "\xee\x86\xb4"
+#define UX_ICON_SPARKLES                       "\xee\x90\x92"
+#define UX_ICON_SHIELD                         "\xee\x85\x98"
+#define UX_ICON_CREDIT_CARD                    "\xee\x82\xaa"
+#define UX_ICON_GLOBE                          "\xee\x83\xa8"
+#define UX_ICON_MAP_PIN                        "\xee\x84\x91"
+#define UX_ICON_PHONE                          "\xee\x84\xb3"
+#define UX_ICON_PLAY                           "\xee\x84\xbc"
+#define UX_ICON_PAUSE                          "\xee\x84\xae"
+#define UX_ICON_SQUARE_TERMINAL                "\xee\x88\x8a"
+#define UX_ICON_CODE                           "\xee\x82\x93"
+#define UX_ICON_TERMINAL                       "\xee\x86\x81"
+#define UX_ICON_COMMAND                        "\xee\x82\x9a"
+#define UX_ICON_KEYBOARD                       "\xee\x8a\x84"
+#define UX_ICON_SAVE                           "\xee\x85\x8d"
+#define UX_ICON_SHARE_2                        "\xee\x85\x96"
+#define UX_ICON_CLOUD                          "\xee\x82\x88"
+#define UX_ICON_DATABASE                       "\xee\x82\xad"
+#define UX_ICON_SERVER                         "\xee\x85\x93"
+#define UX_ICON_CPU                            "\xee\x82\xa9"
+#define UX_ICON_WIFI                           "\xee\x86\xae"
+#define UX_ICON_BATTERY                        "\xee\x81\x93"
+#define UX_ICON_VOLUME_2                       "\xee\x86\xab"
+#define UX_ICON_VOLUME_X                       "\xee\x86\xac"
+#define UX_ICON_MIC                            "\xee\x84\x98"
+#define UX_ICON_CAMERA                         "\xee\x81\xa4"
+#define UX_ICON_VIDEO                          "\xee\x86\xa5"
+#define UX_ICON_MUSIC                          "\xee\x84\xa2"
+#define UX_ICON_PALETTE                        "\xee\x87\x9d"
+#define UX_ICON_TYPE                           "\xee\x86\x98"
+#define UX_ICON_BOLD                           "\xee\x81\x9d"
+#define UX_ICON_ITALIC                         "\xee\x83\xbb"
+#define UX_ICON_UNDERLINE                      "\xee\x86\x9a"
+#define UX_ICON_ALIGN_LEFT                     "\xee\x86\x85"
+#define UX_ICON_LIST                           "\xee\x84\x86"
+#define UX_ICON_LIST_CHECKS                    "\xee\x87\x90"
+#define UX_ICON_GRID_3X3                       "\xee\x83\xa9"
+#define UX_ICON_MAXIMIZE_2                     "\xee\x84\x93"
+#define UX_ICON_MINIMIZE_2                     "\xee\x84\x9b"
+#define UX_ICON_MOVE                           "\xee\x84\xa1"
+#define UX_ICON_ZOOM_IN                        "\xee\x86\xb6"
+#define UX_ICON_ZOOM_OUT                       "\xee\x86\xb7"
+#define UX_ICON_UNDO_2                         "\xee\x8a\xa1"
+#define UX_ICON_REDO_2                         "\xee\x8a\xa0"
+#define UX_ICON_LOADER_CIRCLE                  "\xee\x84\x8a"
+#define UX_ICON_CIRCLE_DOT                     "\xee\x8d\x85"
+#define UX_ICON_DOT                            "\xee\x91\x8f"
+#define UX_ICON_PLUS_CIRCLE                    "\xee\x82\x81"
+#define UX_ICON_PACKAGE                        "\xee\x84\xa9"
+#define UX_ICON_BOX                            "\xee\x81\xa1"
+#define UX_ICON_LAYERS                         "\xee\x94\xa9"
+#define UX_ICON_GIT_BRANCH                     "\xee\x83\xa2"
+#define UX_ICON_ACTIVITY                       "\xee\x80\xb8"
+#define UX_ICON_TRENDING_UP                    "\xee\x86\x91"
+#define UX_ICON_TRENDING_DOWN                  "\xee\x86\x90"
+#define UX_ICON_DOLLAR_SIGN                    "\xee\x82\xb1"
+#define UX_ICON_SHOPPING_CART                  "\xee\x85\x9c"
+#define UX_ICON_WALLET                         "\xee\x88\x84"
+#define UX_ICON_BRIEFCASE                      "\xee\x81\xa2"
+#define UX_ICON_BUILDING_2                     "\xee\x8a\x90"
+#define UX_ICON_FLAG                           "\xee\x83\x91"
+#define UX_ICON_GIFT                           "\xee\x83\xa1"
+#define UX_ICON_AWARD                          "\xee\x81\x8f"
+#define UX_ICON_THUMBS_UP                      "\xee\x86\x8a"
+#define UX_ICON_THUMBS_DOWN                    "\xee\x86\x89"
+#define UX_ICON_SMILE                          "\xee\x85\xa4"
+#define UX_ICON_AT_SIGN                        "\xee\x81\x8e"
+#define UX_ICON_HASH                           "\xee\x83\xaf"
+#define UX_ICON_PERCENT                        "\xee\x84\xb2"
+#define UX_ICON_PAPERCLIP                      "\xee\x84\xad"
+#define UX_ICON_PRINTER                        "\xee\x85\x81"
+#define UX_ICON_SCISSORS                       "\xee\x85\x8e"
+#define UX_ICON_CLIPBOARD                      "\xee\x82\x85"
+#define UX_ICON_FILE_TEXT                      "\xee\x83\x8c"
+#define UX_ICON_NOTEBOOK_PEN                   "\xee\x96\x96"
+#define UX_ICON_SQUARE_PEN                     "\xee\x85\xb2"
+#define UX_ICON_BADGE_CHECK                    "\xee\x89\x81"
+#define UX_ICON_CIRCLE_USER                    "\xee\x91\xa1"
+#define UX_ICON_USER_PLUS                      "\xee\x86\xa2"
+#define UX_ICON_KEY_ROUND                      "\xee\x92\xa3"
+#define UX_ICON_FINGERPRINT                    "\xee\x8b\x8b"
+#define UX_ICON_BUG                            "\xee\x88\x8c"
+#define UX_ICON_ROCKET                         "\xee\x8a\x86"
+#define UX_ICON_TARGET                         "\xee\x86\x80"
+#define UX_ICON_COMPASS                        "\xee\x82\x9b"
+#define UX_ICON_HISTORY                        "\xee\x87\xb5"
+#define UX_ICON_ARCHIVE                        "\xee\x81\x81"
+#define UX_ICON_CIRCLE                         "\xee\x81\xb6"
+#define UX_ICON_SQUARE_CHECK                   "\xee\x95\x99"
+#define UX_ICON_SQUARE                         "\xee\x85\xa7"
+#define UX_ICON_SKIP_BACK                      "\xee\x85\x9f"
+#define UX_ICON_SKIP_FORWARD                   "\xee\x85\xa0"
+#define UX_ICON_SHUFFLE                        "\xee\x85\x9e"
+#define UX_ICON_REPEAT                         "\xee\x85\x86"
+#define UX_ICON_RADIO                          "\xee\x85\x82"
+#define UX_ICON_AUDIO_LINES                    "\xee\x95\x9a"

@@ -1,0 +1,4 @@
+// where she is (m), where she faces (ry: radians, 0 faces +z), the way she goes (smoothed), the take's frame,
+// seconds into a jump / a punch (-1: none), where a punch started, her face (0 the take's, 1 fighting, 2 a blink);
+// the camera (m)
+{ x: 0, y: 0, z: 0, ry: 0, dx: 0, dz: 0, frame: 0, jump: -1, punch: -1, ox: 0, oz: 0, face: 0, cam: { x: 0, y: 5, z: 5 } }

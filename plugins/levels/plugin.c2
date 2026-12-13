@@ -1,0 +1,573 @@
+// levels: the level generators (Replay's plugins/dungeon and plugins/terrain, which shared a tab: plugins/genview).
+// A .dungeon or a .terrain holds a generator's settings (JSON5); the tab shows the tile map they make, made again on
+// every change; Write map (and Ctrl+S, with the settings) saves it as a .tmap beside it (the tilemap plugin's: Open map). The same settings make
+// the same map, cell for cell (Replay's generators: the same random stream, the same noise).
+//   dungeon: rooms placed at random, joined by corridors (a tree, then `loops` more), walls round them (stone walls
+//            as auto-tiles), doors, torches, crates and barrels. Themes: stone, cave, crypt, wood.
+//   terrain: land and sea from layered noise (an island: water all round), beaches, grass and dry land, hills and
+//            snow, bushes, flowers, cacti, rocks; the sea's shores as auto-tiles.
+// The middle: the map (the wheel zooms at the mouse, a drag pans, double-click fits); the right: the settings.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdint.h>
+
+enum { DUNGEON, TERRAIN };
+
+typedef struct settings {
+    int seed, w, h;
+    // dungeon
+    int rooms, room_min, room_max, theme;
+    float loops, torches, clutter;
+    bool doors, auto_walls;
+    // terrain
+    float scale, water, beach, hills, snow, dry, trees, flowers;
+    int octaves;
+    bool island, shores;
+    char output[256];                     // the map's file, beside it ("": <its name>.tmap)
+} settings;
+
+typedef struct room { int x, y, w, h, cx, cy; } room;
+
+typedef struct level {
+    int kind;
+    char path[1024], dir[1024], name[256];
+    settings s, saved;
+    tmap m;
+    bool made;
+    char info[200];
+    // the view
+    unsigned long long tex;               // the tileset, ui2d's (ed_image_load)
+    int tw, th;
+    float zoom, cx, cy;                   // screen points a cell; the map's point (cells) at the view's middle
+    bool fitted;
+    ui2d_rect r;
+} level;
+
+static const char *THEMES[4] = { "stone", "cave", "crypt", "wood" };
+static const int THEME_TILES[4][4] = { { 22, 3, 21, 111 }, { 1, 5, 2, -1 }, { 3, 13, 61, -1 }, { 16, 16, 17, -1 } };   // floor, corridor, wall, wall auto-tiles
+enum { T_TORCH = 50, T_CRATE = 39, T_BARREL = 40, T_DOOR = 41 };
+enum { TT_WATER = 8, TT_SAND = 4, TT_GRASS = 0, TT_DIRT = 1, TT_STONE = 2, TT_SNOW = 6, TT_BUSH = 52, TT_ROCK = 51, TT_CACTUS = 48,
+       TT_RED = 44, TT_YELLOW = 45, TT_TALL = 47, TT_SHORE = 64 };
+
+const char *files(void) { return "dungeon terrain"; }
+
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static void defaults(settings *s, int kind) {
+    memset(s, 0, sizeof *s);
+    s->seed = 1;
+    if (kind == DUNGEON) {
+        s->w = 48; s->h = 32; s->rooms = 9; s->room_min = 4; s->room_max = 9; s->loops = 0.25f; s->theme = 0;
+        s->torches = 0.12f; s->clutter = 0.08f; s->doors = true; s->auto_walls = true;
+    } else {
+        s->w = 64; s->h = 48; s->scale = 16; s->octaves = 4; s->island = true; s->water = 0.38f; s->beach = 0.04f;
+        s->hills = 0.72f; s->snow = 0.86f; s->dry = 0.2f; s->trees = 0.25f; s->flowers = 0.05f; s->shores = true;
+    }
+}
+
+static void check(settings *s, int kind) {   // (gen.lua's M.check: the same limits)
+    if (kind == DUNGEON) {
+        s->w = clampi(s->w, 12, 256); s->h = clampi(s->h, 12, 256);
+        s->room_min = clampi(s->room_min, 3, 30);
+        s->room_max = clampi(s->room_max, s->room_min, 40);
+        s->rooms = clampi(s->rooms, 1, 80);
+        s->theme = clampi(s->theme, 0, 3);
+        s->loops = clampf(s->loops, 0, 1); s->torches = clampf(s->torches, 0, 1); s->clutter = clampf(s->clutter, 0, 1);
+    } else {
+        s->w = clampi(s->w, 8, 256); s->h = clampi(s->h, 8, 256);
+        s->scale = clampf(s->scale, 2, 128); s->octaves = clampi(s->octaves, 1, 6);
+        s->water = clampf(s->water, 0, 1); s->hills = clampf(s->hills, 0, 1); s->snow = clampf(s->snow, 0, 1);
+        s->dry = clampf(s->dry, 0, 1); s->trees = clampf(s->trees, 0, 1); s->flowers = clampf(s->flowers, 0, 1);
+        s->beach = clampf(s->beach, 0, 0.2f);
+    }
+}
+
+// ---- the dungeon (gen.lua's, step for step: the same random stream) ------------------------------------------
+
+static int64_t g_seed;
+static double rnd(void) { g_seed = (g_seed * 16807) % 2147483647; return (double)g_seed / 2147483647.0; }
+static int ri(int a, int b) { return a + (int)floor(rnd() * (b - a + 1)); }
+static void seed_from(int s) {
+    int64_t v = (int64_t)s % 2147483647;
+    if (v < 0) v += 2147483647;           // (Lua's %: never negative)
+    if (v <= 0) v += 2147483646;
+    g_seed = v;
+}
+
+enum { K_NONE, K_ROOM, K_CORR, K_WALL };
+static unsigned char *g_kind;
+static int g_W, g_H;
+static bool inside(int x, int y) { return x >= 1 && y >= 1 && x < g_W - 1 && y < g_H - 1; }
+static bool is(int x, int y, int k) { return x >= 0 && y >= 0 && x < g_W && y < g_H && g_kind[y * g_W + x] == k; }
+static void cell(int x, int y) { if (inside(x, y) && g_kind[y * g_W + x] != K_ROOM) g_kind[y * g_W + x] = K_CORR; }
+static void dig(int x0, int y0, int x1, int y1) {
+    bool horizontal_first = rnd() < 0.5;
+    int x = x0, y = y0;
+    for (int pass = 0; pass < 2; pass++) {
+        if ((pass == 0) == horizontal_first) while (x != x1) { x += x1 > x ? 1 : -1; cell(x, y); }
+        else while (y != y1) { y += y1 > y ? 1 : -1; cell(x, y); }
+    }
+}
+
+static void dungeon(level *d) {
+    settings *s = &d->s;
+    int W = s->w, H = s->h;
+    seed_from(s->seed);
+    g_W = W; g_H = H;
+    g_kind = calloc(W * H, 1);
+    room rooms[80];
+    int nr = 0;
+    for (int t = 0; t < s->rooms * 12 && nr < s->rooms; t++) {
+        int rw = ri(s->room_min, s->room_max), rh = ri(s->room_min, s->room_max);
+        if (rw < W - 2 && rh < H - 2) {
+            int x = ri(1, W - rw - 1), y = ri(1, H - rh - 1);
+            bool ok = true;
+            for (int i = 0; i < nr && ok; i++) {
+                room *r = &rooms[i];
+                if (x <= r->x + r->w + 1 && r->x <= x + rw + 1 && y <= r->y + r->h + 1 && r->y <= y + rh + 1) ok = false;
+            }
+            if (ok) rooms[nr++] = (room){ x, y, rw, rh, x + rw / 2, y + rh / 2 };
+        }
+    }
+    for (int i = 0; i < nr; i++)
+        for (int y = rooms[i].y; y < rooms[i].y + rooms[i].h; y++)
+            for (int x = rooms[i].x; x < rooms[i].x + rooms[i].w; x++) g_kind[y * W + x] = K_ROOM;
+    int corridors = 0;
+    for (int i = 1; i < nr; i++) {        // each to its nearest already joined: a tree
+        int best = 0;
+        double bd = 1e30;
+        for (int q = 0; q < i; q++) {
+            double dd = (double)(rooms[q].cx - rooms[i].cx) * (rooms[q].cx - rooms[i].cx) + (double)(rooms[q].cy - rooms[i].cy) * (rooms[q].cy - rooms[i].cy);
+            if (dd < bd) { best = q; bd = dd; }
+        }
+        dig(rooms[i].cx, rooms[i].cy, rooms[best].cx, rooms[best].cy);
+        corridors++;
+    }
+    int extra = (int)floor(nr * s->loops + 0.5);
+    for (int k = 0; k < extra && nr >= 3; k++) {
+        int a = ri(1, nr) - 1, b = ri(1, nr) - 1;
+        if (a != b) { dig(rooms[a].cx, rooms[a].cy, rooms[b].cx, rooms[b].cy); corridors++; }
+    }
+    const int *th = THEME_TILES[s->theme];
+    tmap_free(&d->m);
+    tmap_init(&d->m, W, H);
+    tmap_default_autos(&d->m);
+    tmap_add_layer(&d->m, "decor");
+    tmap_add_layer(&d->m, "top");
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int k = g_kind[y * W + x];
+            if (k == K_ROOM) tmap_set(&d->m, 0, x, y, th[0]);
+            else if (k == K_CORR) tmap_set(&d->m, 0, x, y, th[1]);
+        }
+    for (int y = 0; y < H; y++)           // walls: the cells about the floor
+        for (int x = 0; x < W; x++) {
+            if (g_kind[y * W + x]) continue;
+            bool near = false;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) if (is(x + dx, y + dy, K_ROOM) || is(x + dx, y + dy, K_CORR)) near = true;
+            if (near) { g_kind[y * W + x] = K_WALL; tmap_set(&d->m, 0, x, y, th[2]); }
+        }
+    if (s->doors)
+        for (int y = 1; y < H - 1; y++)
+            for (int x = 1; x < W - 1; x++) {
+                if (!is(x, y, K_CORR)) continue;
+                bool by_room = is(x - 1, y, K_ROOM) || is(x + 1, y, K_ROOM) || is(x, y - 1, K_ROOM) || is(x, y + 1, K_ROOM);
+                bool gate = (is(x - 1, y, K_WALL) && is(x + 1, y, K_WALL)) || (is(x, y - 1, K_WALL) && is(x, y + 1, K_WALL));
+                if (by_room && gate) tmap_set(&d->m, 1, x, y, T_DOOR);
+            }
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            if (is(x, y, K_WALL) && (is(x, y + 1, K_ROOM) || is(x + 1, y, K_ROOM) || is(x - 1, y, K_ROOM)) && rnd() < s->torches)
+                tmap_set(&d->m, 1, x, y, T_TORCH);
+            else if (is(x, y, K_ROOM) && tmap_get(&d->m, 1, x, y) == TMAP_NONE) {
+                bool edge = is(x - 1, y, K_WALL) || is(x + 1, y, K_WALL) || is(x, y - 1, K_WALL) || is(x, y + 1, K_WALL);
+                if (edge && rnd() < s->clutter) tmap_set(&d->m, 1, x, y, rnd() < 0.5 ? T_CRATE : T_BARREL);
+            }
+        }
+    if (s->auto_walls && th[3] >= 0) {   // (the blob rule: the tilemap's, off the map counting as wall)
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) if (g_kind[y * W + x] == K_WALL) tmap_set(&d->m, 0, x, y, th[3]);
+        tmap_autotile(&d->m, 0, -1, -1, -1, -1);
+    }
+    free(g_kind);
+    snprintf(d->info, sizeof d->info, "%d rooms, %d corridors, %d x %d", nr, corridors, W, H);
+}
+
+// ---- the terrain (gen.c's: the same noise and stream) --------------------------------------------------------
+
+static int64_t lmod(int64_t a, int64_t m) { int64_t r = a % m; return r < 0 ? r + m : r; }
+static double lat(int64_t seed, int64_t ix, int64_t iy) {
+    int64_t h = lmod(ix * 73856093 + iy * 19349663 + seed * 83492791, 2147483647);
+    if (h <= 0) h = h + 2147483646;
+    for (int k = 0; k < 3; k++) h = (h * 16807) % 2147483647;
+    return (double)h / 2147483647.0;
+}
+static double smooth(double t) { return t * t * (3 - 2 * t); }
+static double noise(int64_t seed, double x, double y) {
+    double fx0 = floor(x), fy0 = floor(y);
+    int64_t ix = (int64_t)fx0, iy = (int64_t)fy0;
+    double fx = smooth(x - fx0), fy = smooth(y - fy0);
+    double a = lat(seed, ix, iy), b = lat(seed, ix + 1, iy), c = lat(seed, ix, iy + 1), e = lat(seed, ix + 1, iy + 1);
+    return (a + (b - a) * fx) * (1 - fy) + (c + (e - c) * fx) * fy;
+}
+static double fbm(int64_t seed, double x, double y, int octaves) {
+    double v = 0, amp = 1, freq = 1, total = 0;
+    for (int o = 1; o <= octaves; o++) {
+        v += noise(seed, x * freq + o * 31.7, y * freq + o * 17.3) * amp;
+        total += amp;
+        amp *= 0.5; freq *= 2;
+    }
+    return v / total;
+}
+
+static void terrain(level *d) {
+    settings *s = &d->s;
+    int W = s->w, H = s->h, n = W * H;
+    int64_t s0 = s->seed;
+    double scale = s->scale;
+    enum { WATER, SAND, GRASS, DIRT, STONE, SNOW };
+    static const int TK[6] = { TT_WATER, TT_SAND, TT_GRASS, TT_DIRT, TT_STONE, TT_SNOW };
+    unsigned char *kind = malloc(n);
+    int64_t seed = lmod(s0, 2147483647);
+    if (seed <= 0) seed += 2147483646;
+    int wet = 0, trees = 0;
+    tmap_free(&d->m);
+    tmap_init(&d->m, W, H);
+    tmap_default_autos(&d->m);
+    tmap_add_layer(&d->m, "decor");
+    tmap_add_layer(&d->m, "top");
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            double hgt = fbm(s0, x / scale, y / scale, s->octaves);
+            hgt = (hgt - 0.5) * 1.6 + 0.5;
+            if (s->island) {
+                double dx = (x + 0.5) / W * 2 - 1, dy = (y + 0.5) / H * 2 - 1;
+                double dd = sqrt(dx * dx + dy * dy) / sqrt(2.0);
+                hgt = hgt - dd * dd * 0.8 + 0.16;
+                if (x < 2 || y < 2 || x >= W - 2 || y >= H - 2) hgt = fmin(hgt, s->water - 0.01);
+            }
+            int k;
+            if (hgt < s->water) k = WATER;
+            else if (hgt < s->water + s->beach) k = SAND;
+            else if (hgt >= s->snow) k = SNOW;
+            else if (hgt >= s->hills) k = STONE;
+            else k = (fbm(s0 + 7919, x / scale * 0.7 + 100, y / scale * 0.7 + 100, 3) - 0.5) * 1.8 + 0.5 < s->dry ? DIRT : GRASS;
+            kind[y * W + x] = (unsigned char)k;
+            tmap_set(&d->m, 0, x, y, TK[k]);
+            if (k == WATER) wet++;
+            seed = (seed * 16807) % 2147483647;
+            double r = (double)seed / 2147483647.0;
+            int dec = -1;
+            if (k == GRASS) {
+                if (r < s->trees * 0.5) { dec = TT_BUSH; trees++; }
+                else if (r < s->trees * 0.5 + s->flowers) {
+                    seed = (seed * 16807) % 2147483647;
+                    double f = (double)seed / 2147483647.0;
+                    dec = f < 0.35 ? TT_RED : f < 0.7 ? TT_YELLOW : TT_TALL;
+                }
+            } else if (k == DIRT && r < s->trees * 0.08) dec = TT_CACTUS;
+            else if (k == STONE && r < 0.06) dec = TT_ROCK;
+            if (dec >= 0) tmap_set(&d->m, 1, x, y, dec);
+        }
+    if (s->shores) {                      // (the sea as auto-tiles: shores where it meets land)
+        for (int i = 0; i < n; i++) if (kind[i] == WATER) tmap_set(&d->m, 0, i % W, i / W, TT_SHORE);
+        tmap_autotile(&d->m, 0, -1, -1, -1, -1);
+    }
+    free(kind);
+    snprintf(d->info, sizeof d->info, "land %d%%, water %d%%, %d bushes, %d x %d", (int)floor((n - wet) * 100.0 / n + 0.5),
+             (int)floor(wet * 100.0 / n + 0.5), trees, W, H);
+}
+
+static void make(level *d) {
+    check(&d->s, d->kind);
+    if (d->kind == DUNGEON) dungeon(d); else terrain(d);
+    d->made = true;
+}
+
+// ---- the file -----------------------------------------------------------------------------------------------
+
+static void read_settings(level *d, const value *o) {
+    settings *s = &d->s;
+    defaults(s, d->kind);
+    s->seed = (int)ed_num(o, "seed", s->seed);
+    s->w = (int)ed_num(o, "w", s->w);
+    s->h = (int)ed_num(o, "h", s->h);
+    if (d->kind == DUNGEON) {
+        s->rooms = (int)ed_num(o, "rooms", s->rooms);
+        s->room_min = (int)ed_num(o, "room_min", s->room_min);
+        s->room_max = (int)ed_num(o, "room_max", s->room_max);
+        s->loops = (float)ed_num(o, "loops", s->loops);
+        s->torches = (float)ed_num(o, "torches", s->torches);
+        s->clutter = (float)ed_num(o, "clutter", s->clutter);
+        s->doors = ed_bool(o, "doors", s->doors);
+        s->auto_walls = ed_bool(o, "auto_walls", s->auto_walls);
+        const char *t = ed_str(o, "theme", "stone");
+        for (int i = 0; i < 4; i++) if (!strcmp(t, THEMES[i])) s->theme = i;
+    } else {
+        s->scale = (float)ed_num(o, "scale", s->scale);
+        s->octaves = (int)ed_num(o, "octaves", s->octaves);
+        s->island = ed_bool(o, "island", s->island);
+        s->shores = ed_bool(o, "shores", s->shores);
+        s->water = (float)ed_num(o, "water", s->water);
+        s->beach = (float)ed_num(o, "beach", s->beach);
+        s->hills = (float)ed_num(o, "hills", s->hills);
+        s->snow = (float)ed_num(o, "snow", s->snow);
+        s->dry = (float)ed_num(o, "dry", s->dry);
+        s->trees = (float)ed_num(o, "trees", s->trees);
+        s->flowers = (float)ed_num(o, "flowers", s->flowers);
+    }
+    snprintf(s->output, sizeof s->output, "%s", ed_str(o, "output", ""));
+    check(s, d->kind);
+}
+
+static double r4(float v) { return floor(v * 10000.0 + 0.5) / 10000.0; }   // (the file: 4 places, as Replay's)
+
+static char *write_settings(level *d) {
+    settings *s = &d->s;
+    value o = value_obj();
+    value_set(&o, "seed", value_num(s->seed));
+    value_set(&o, "w", value_num(s->w));
+    value_set(&o, "h", value_num(s->h));
+    if (d->kind == DUNGEON) {
+        value_set(&o, "rooms", value_num(s->rooms));
+        value_set(&o, "room_min", value_num(s->room_min));
+        value_set(&o, "room_max", value_num(s->room_max));
+        value_set(&o, "loops", value_num(r4(s->loops)));
+        value_set(&o, "theme", value_str(THEMES[s->theme]));
+        value_set(&o, "torches", value_num(r4(s->torches)));
+        value_set(&o, "clutter", value_num(r4(s->clutter)));
+        value_set(&o, "doors", value_bool(s->doors));
+        value_set(&o, "auto_walls", value_bool(s->auto_walls));
+    } else {
+        value_set(&o, "scale", value_num(r4(s->scale)));
+        value_set(&o, "octaves", value_num(s->octaves));
+        value_set(&o, "island", value_bool(s->island));
+        value_set(&o, "water", value_num(r4(s->water)));
+        value_set(&o, "beach", value_num(r4(s->beach)));
+        value_set(&o, "hills", value_num(r4(s->hills)));
+        value_set(&o, "snow", value_num(r4(s->snow)));
+        value_set(&o, "dry", value_num(r4(s->dry)));
+        value_set(&o, "trees", value_num(r4(s->trees)));
+        value_set(&o, "flowers", value_num(r4(s->flowers)));
+        value_set(&o, "shores", value_bool(s->shores));
+    }
+    if (s->output[0]) value_set(&o, "output", value_str(s->output));
+    char *body = value_write(&o);
+    value_free(&o);
+    const char *head = d->kind == DUNGEON ? "// a dungeon (plugins/levels): its settings; Write map makes the tile map beside it\n"
+                                          : "// a terrain (plugins/levels): its settings; Write map makes the tile map beside it\n";
+    char *t = malloc(strlen(head) + strlen(body) + 1);
+    strcpy(t, head);
+    strcat(t, body);
+    ed_free(body);
+    return t;
+}
+
+static void output_path(level *d, char *out, int cap) {
+    if (d->s.output[0]) snprintf(out, cap, "%s%s", d->dir, d->s.output);
+    else snprintf(out, cap, "%s%s.tmap", d->dir, d->name);
+}
+
+void *open(const char *path) {
+    level *d = calloc(1, sizeof *d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    const char *dot = strrchr(path, '.');
+    d->kind = dot && !strcmp(dot, ".terrain") ? TERRAIN : DUNGEON;
+    strcpy(d->dir, d->path);
+    char *sl = strrchr(d->dir, '/'), *bs = strrchr(d->dir, '\\');
+    if (bs > sl) sl = bs;
+    const char *base = sl ? d->path + (sl - d->dir) + 1 : d->path;
+    if (sl) sl[1] = 0; else d->dir[0] = 0;
+    snprintf(d->name, sizeof d->name, "%s", base);
+    char *e = strrchr(d->name, '.');
+    if (e) *e = 0;
+    int len;
+    char *text = ed_read_file(path, &len);
+    value o = value_null();
+    char err[200] = "";
+    if (text && len && !value_parse(text, &o, err, sizeof err)) {
+        char m[400];
+        snprintf(m, sizeof m, "%s: %s (the defaults instead)", base, err);
+        ed_log(m);
+    }
+    if (text) ed_free(text);
+    read_settings(d, &o);
+    value_free(&o);
+    d->saved = d->s;
+    d->fitted = true;
+    make(d);
+    return d;
+}
+
+void close(void *p) {
+    level *d = p;
+    if (d->tex) ed_image_free(d->tex);
+    tmap_free(&d->m);
+    free(d);
+}
+
+static void write_map(level *d);
+
+bool save(void *p, const char *path) {   // the settings, and the map they make (kept in step)
+    level *d = p;
+    char *t = write_settings(d);
+    bool ok = ed_write_file(path, t, (int)strlen(t));
+    free(t);
+    if (ok) { d->saved = d->s; write_map(d); }
+    return ok;
+}
+
+static void write_map(level *d) {
+    char out[1400], ts[1400], from[1400], m[1600];
+    output_path(d, out, sizeof out);
+    if (!tmap_save(&d->m, out)) { snprintf(m, sizeof m, "can't write %s", out); ed_log(m); return; }
+    snprintf(ts, sizeof ts, "%stiles.png", d->dir);   // (its tileset: the tilemap plugin's, beside it, if missing)
+    if (ed_file_time(ts) <= 0) {
+        snprintf(from, sizeof from, "%s/../tilemap/tiles.png", ed_plugin_dir());
+        if (ed_copy_file(from, ts)) ed_log("tiles.png (the tilemap plugin's, CC0) copied beside the map");
+    }
+    snprintf(m, sizeof m, "wrote %s", out);
+    ed_log(m);
+}
+
+// ---- the view -----------------------------------------------------------------------------------------------
+
+static float fit_of(level *d) {
+    if (d->r.w <= 0) return 4;
+    float k = (d->r.w - 16) / d->m.w, k2 = (d->r.h - 16) / d->m.h;
+    return k < k2 ? k : k2;
+}
+
+static void zoom_at(level *d, float nz, float ax, float ay) {
+    float fit = fit_of(d), lo = fit / 2, hi = 64;
+    nz = clampf(nz, lo, hi);
+    float mx = d->r.x + d->r.w / 2, my = d->r.y + d->r.h / 2;
+    float px = d->cx + (ax - mx) / d->zoom, py = d->cy + (ay - my) / d->zoom;
+    d->zoom = nz;
+    d->cx = px - (ax - mx) / nz;
+    d->cy = py - (ay - my) / nz;
+    d->fitted = false;
+}
+
+// its tab, on our widgets (editor/ux): the map (the wheel zooms, a drag pans, a double click fits) | the settings
+static void paint(ux *x, ui2d_rect r, level *d) {
+    ui2d_ctx *u = ux_ui2d(x);
+    d->r = r;
+    ui2d_rect_fill(u, r, ux_get_theme(x)->radius, (ui2d_color){ 20, 21, 26, 255 });
+    if (d->fitted) { d->zoom = fit_of(d); d->cx = d->m.w / 2.0f; d->cy = d->m.h / 2.0f; }
+    float z = d->zoom, x0 = r.x + r.w / 2 - d->cx * z, y0 = r.y + r.h / 2 - d->cy * z;
+    ui2d_push_clip(u, r);
+    ui2d_rect_fill(u, (ui2d_rect){ x0, y0, d->m.w * z, d->m.h * z }, 0, (ui2d_color){ 10, 10, 12, 255 });
+    if (d->tex && d->tw >= 16) {
+        int cols = d->tw / d->m.tile;
+        int ax = (int)floor((r.x - x0) / z), bx = (int)ceil((r.x + r.w - x0) / z), ay = (int)floor((r.y - y0) / z), by = (int)ceil((r.y + r.h - y0) / z);
+        ax = clampi(ax, 0, d->m.w); bx = clampi(bx, 0, d->m.w); ay = clampi(ay, 0, d->m.h); by = clampi(by, 0, d->m.h);
+        for (int L = 0; L < d->m.nlayers; L++)
+            for (int y = ay; y < by; y++)
+                for (int xx = ax; xx < bx; xx++) {
+                    int t = tmap_get(&d->m, L, xx, y);
+                    if (t < 0) continue;
+                    float uu = (float)((t % cols) * d->m.tile) / d->tw, v = (float)((t / cols) * d->m.tile) / d->th;
+                    ui2d_image(u, d->tex, (ui2d_rect){ x0 + xx * z, y0 + y * z, z + 0.5f, z + 0.5f },
+                               (ui2d_rect){ uu, v, (float)d->m.tile / d->tw, (float)d->m.tile / d->th }, (ui2d_color){ 255, 255, 255, 255 });
+                }
+    }
+    ui2d_pop_clip(u);
+}
+
+static bool settings_ui(ux *x, level *d) {
+    settings *s = &d->s;
+    bool ch = false;
+    ui2d_rect row = ux_row(x, 0);
+    if (ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, NULL, "New seed"), 4), "seed", NULL, "New seed", UX_TEXT, false, true)) { s->seed = (int)((unsigned)(ed_now() * 1000003.0) % 1000000) + 1; ch = true; }
+    if (ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, NULL, "Write map"), 4), "write", NULL, "Write map", UX_TEXT, true, true)) write_map(d);
+    if (ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, NULL, "Open map"), 4), "openmap", NULL, "Open map", UX_TEXT, false, true)) {
+        char out[1400];
+        output_path(d, out, sizeof out);
+        if (ed_file_time(out) <= 0) write_map(d);
+        ed_open(out);
+    }
+    static bool g[3] = { true, true, true };
+    if (ux_group_begin(x, d->kind == DUNGEON ? "Layout" : "Shape", &g[0])) {
+        ch |= ux_prop_int(x, "Seed", &s->seed);
+        ch |= ux_prop_int_in(x, "Width (cells)", &s->w, d->kind == DUNGEON ? 12 : 8, 256);
+        ch |= ux_prop_int_in(x, "Height (cells)", &s->h, d->kind == DUNGEON ? 12 : 8, 256);
+        if (d->kind == DUNGEON) {
+            ch |= ux_prop_int_in(x, "Rooms", &s->rooms, 1, 80);
+            ch |= ux_prop_int_in(x, "Smallest side", &s->room_min, 3, 30);
+            ch |= ux_prop_int_in(x, "Largest side", &s->room_max, 3, 40);
+            ch |= ux_prop_range(x, "Loops (extra corridors)", &s->loops, 0, 1);
+        } else {
+            ch |= ux_prop_num(x, "Scale (cells)", &s->scale, 2, 128, 0.5f);
+            ch |= ux_prop_int_in(x, "Detail", &s->octaves, 1, 6);
+            ch |= ux_prop_bool(x, "Island (water all round)", &s->island);
+        }
+        ux_group_end(x);
+    }
+    if (d->kind == DUNGEON) {
+        if (ux_group_begin(x, "Look", &g[1])) {
+            ch |= ux_prop_enum(x, "Theme", THEMES, 4, &s->theme);
+            ch |= ux_prop_range(x, "Torches", &s->torches, 0, 1);
+            ch |= ux_prop_range(x, "Crates, barrels", &s->clutter, 0, 1);
+            ch |= ux_prop_bool(x, "Doors", &s->doors);
+            ch |= ux_prop_bool(x, "Walls as auto-tiles", &s->auto_walls);
+            ux_group_end(x);
+        }
+    } else {
+        if (ux_group_begin(x, "Heights", &g[1])) {
+            ch |= ux_prop_range(x, "Water", &s->water, 0, 1);
+            ch |= ux_prop_range(x, "Beach", &s->beach, 0, 0.2f);
+            ch |= ux_prop_range(x, "Hills", &s->hills, 0, 1);
+            ch |= ux_prop_range(x, "Snow", &s->snow, 0, 1);
+            ch |= ux_prop_bool(x, "Shores as auto-tiles", &s->shores);
+            ux_group_end(x);
+        }
+        if (ux_group_begin(x, "Life", &g[2])) {
+            ch |= ux_prop_range(x, "Dry land", &s->dry, 0, 1);
+            ch |= ux_prop_range(x, "Bushes", &s->trees, 0, 1);
+            ch |= ux_prop_range(x, "Flowers", &s->flowers, 0, 1);
+            ux_group_end(x);
+        }
+    }
+    ux_prop_text(x, "Map file", s->output, sizeof s->output);   // ("": <its name>.tmap)
+    return ch;
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    level *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    if (!d->tex) {                        // the tileset: the tilemap plugin's
+        char ts[1400];
+        snprintf(ts, sizeof ts, "%stiles.png", d->dir);
+        if (ed_file_time(ts) <= 0) snprintf(ts, sizeof ts, "%s/../tilemap/tiles.png", ed_plugin_dir());
+        d->tex = ed_image_load(ts, &d->tw, &d->th);
+    }
+    bool narrow = area.w < 640;
+    ui2d_rect side = narrow ? ux_cut(&area, 3, area.h - 300 > 140 ? area.h - 300 : 140, 8) : ux_cut(&area, 1, 320, 8);
+    ux_text_in(x, ux_cut(&area, 2, th->row - 4, 4), d->info, UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    ux_canvas_io io = ux_canvas(x, area, "map");
+    d->r = area;
+    float mx = area.x + io.mouse.x, my = area.y + io.mouse.y;
+    if (io.wheel != 0) {
+        if (d->fitted) { d->zoom = fit_of(d); d->cx = d->m.w / 2.0f; d->cy = d->m.h / 2.0f; }
+        zoom_at(d, io.wheel > 0 ? d->zoom * 1.2f : d->zoom / 1.2f, mx, my);
+    }
+    if (io.down && io.button != 1 && (io.delta.x != 0 || io.delta.y != 0)) {
+        if (d->fitted) { d->zoom = fit_of(d); d->cx = d->m.w / 2.0f; d->cy = d->m.h / 2.0f; }
+        d->fitted = false;
+        d->cx -= io.delta.x / d->zoom;
+        d->cy -= io.delta.y / d->zoom;
+    }
+    if (io.double_clicked) d->fitted = true;
+    paint(x, area, d);
+    ux_column_begin(x, side);
+    ux_scroll_begin(x, "settings", side);
+    if (settings_ui(x, d)) make(d);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    return memcmp(&d->s, &d->saved, sizeof d->s) != 0;
+}

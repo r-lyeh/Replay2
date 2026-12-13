@@ -1,0 +1,254 @@
+// markdown: the Markdown viewer (Replay's plugins/markdown): a .md opens rendered, not as text. The contents on the
+// left (the headings: a click goes there, the one in view lit), the text in the middle, flowing to the tab's width.
+// A- / A+ size the text. Find: the sections holding it (the contents keep only those), Enter the next. A link to
+// another .md (or any file of the world) opens it in the Asset panel; a web link, the browser. The file is read
+// again when it changes. Its menu: the editor's own docs (docs/*.md, beside the executable or a folder up).
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+enum { SECTIONS = 512 };
+
+typedef struct section {
+    int at, len;                          // its text: [at, at + len) of the file (from its heading on)
+    int level;                            // its heading's #s (0: the text before the first heading)
+    char title[96], anchor[16];
+    int hits;                             // how often Find's text is in it
+    float y;                              // where it starts in the scroll area (last layout)
+} section;
+
+typedef struct mdoc {
+    char path[1024], dir[1024];
+    char *text;                           // the file, NUL-terminated
+    char *buf;                            // a section's text, copied (ux_markdown takes a NUL-terminated one)
+    int n;
+    section s[SECTIONS];
+    double mtime;
+    float size;                           // body text size (0: the theme's)
+    char find[128], found[128];
+    int next;                             // Find's: the section Enter goes to
+    int jump;                             // a section to scroll to once laid out (-1: none)
+} mdoc;
+
+const char *files(void) { return "md markdown"; }
+
+static int ci_count(const char *hay, int len, const char *needle) {   // needle in hay, any case
+    int n = 0, k = (int)strlen(needle);
+    if (!k) return 0;
+    for (int i = 0; i + k <= len; i++) {
+        int j = 0;
+        while (j < k && tolower((unsigned char)hay[i + j]) == tolower((unsigned char)needle[j])) j++;
+        if (j == k) { n++; i += k - 1; }
+    }
+    return n;
+}
+
+static void split(mdoc *d) {              // the sections: a heading (#..######, outside code fences) starts one
+    d->n = 0;
+    const char *t = d->text;
+    int len = (int)strlen(t), start = 0, fence = 0;
+    section *cur = &d->s[d->n++];
+    memset(cur, 0, sizeof *cur);
+    strcpy(cur->title, "(top)");
+    for (int i = 0; i < len;) {
+        int e = i;
+        while (e < len && t[e] != '\n') e++;
+        const char *l = t + i;
+        int ind = 0;
+        while (ind < 3 && l[ind] == ' ') ind++;
+        if ((!strncmp(l + ind, "```", 3) || !strncmp(l + ind, "~~~", 3))) fence = !fence;
+        else if (!fence && l[ind] == '#') {
+            int h = 0;
+            while (l[ind + h] == '#') h++;
+            if (h <= 6 && (l[ind + h] == ' ' || ind + h == e - i) && d->n < SECTIONS) {
+                cur->len = i - start;
+                cur = &d->s[d->n++];
+                memset(cur, 0, sizeof *cur);
+                cur->at = start = i;
+                cur->level = h;
+                const char *a = l + ind + h;
+                while (*a == ' ') a++;
+                int tl = (int)(t + e - a);
+                while (tl > 0 && (a[tl - 1] == '#' || a[tl - 1] == ' ' || a[tl - 1] == '\r')) tl--;
+                if (tl > (int)sizeof cur->title - 1) tl = sizeof cur->title - 1;
+                int o = 0;
+                for (int c = 0; c < tl; c++) if (a[c] != '`' && a[c] != '*') cur->title[o++] = a[c];   // (no marks)
+                cur->title[o] = 0;
+            }
+        }
+        i = e + 1;
+    }
+    cur->len = len - start;
+    if (d->s[0].len == 0 && d->n > 1) {   // (nothing before the first heading: no "(top)")
+        memmove(d->s, d->s + 1, (d->n - 1) * sizeof *d->s);
+        d->n--;
+    }
+    for (int i = 0; i < d->n; i++) snprintf(d->s[i].anchor, sizeof d->s[i].anchor, "md%d", i);
+}
+
+static bool load(mdoc *d) {
+    FILE *f = fopen(d->path, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *t = malloc(n + 1);
+    long got = (long)fread(t, 1, n, f);
+    fclose(f);
+    t[got] = 0;
+    for (long i = 0, o = 0; i <= got; i++) if (t[i] != '\r') t[o++] = t[i];   // (CRLF: as LF)
+    free(d->text); free(d->buf);
+    d->text = t;
+    d->buf = malloc(strlen(t) + 1);
+    d->mtime = ed_file_time(d->path);
+    split(d);
+    d->found[0] = 0;                      // (counted again)
+    return true;
+}
+
+void *open(const char *path) {
+    mdoc *d = calloc(1, sizeof *d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    strcpy(d->dir, d->path);
+    char *s = strrchr(d->dir, '/'), *b = strrchr(d->dir, '\\');
+    if (b > s) s = b;
+    if (s) s[1] = 0; else d->dir[0] = 0;
+    d->jump = -1;
+    if (!load(d)) { ed_log("can't read that file"); free(d); return NULL; }
+    return d;
+}
+
+void close(void *p) {
+    mdoc *d = p;
+    free(d->text); free(d->buf); free(d);
+}
+
+static void follow(mdoc *d, const char *url) {   // a link: a web page, another file, or a heading here
+    if (!strncmp(url, "http://", 7) || !strncmp(url, "https://", 8) || !strncmp(url, "mailto:", 7)) { ed_open_url(url); return; }
+    char file[1024];
+    strncpy(file, url, sizeof file - 1);
+    file[sizeof file - 1] = 0;
+    char *hash = strchr(file, '#');
+    if (hash) *hash = 0;
+    if (!file[0]) {                       // #a-heading: the section whose title makes that slug
+        if (!hash) return;
+        for (int i = 0; i < d->n; i++) {
+            char slug[96];
+            int o = 0;
+            for (const char *c = d->s[i].title; *c && o < 95; c++)
+                if (isalnum((unsigned char)*c)) slug[o++] = (char)tolower((unsigned char)*c);
+                else if ((*c == ' ' || *c == '-') && o && slug[o - 1] != '-') slug[o++] = '-';
+            slug[o] = 0;
+            if (!strcmp(slug, hash + 1)) { d->jump = i; return; }
+        }
+        return;
+    }
+    char full[2048];
+    if (file[0] == '/' || (file[0] && file[1] == ':')) snprintf(full, sizeof full, "%s", file);
+    else snprintf(full, sizeof full, "%s%s", d->dir, file);
+    if (ed_file_time(full) <= 0) { char m[1200]; snprintf(m, sizeof m, "no such file: %s", file); ed_log(m); return; }
+    ed_open(full);
+}
+
+// its tab, on our widgets (editor/ux): the bar (A- A+, Find, Next), the contents | the text (narrow: the text alone)
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    mdoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    double t = ed_file_time(d->path);
+    if (t != d->mtime && t > 0) load(d);
+    if (strcmp(d->find, d->found)) {      // Find changed: count it in every section
+        strcpy(d->found, d->find);
+        for (int i = 0; i < d->n; i++) d->s[i].hits = ci_count(d->text + d->s[i].at, d->s[i].len, d->find);
+        d->next = 0;
+    }
+    int total = 0;
+    for (int i = 0; i < d->n; i++) total += d->s[i].hits;
+    // the bar
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 8);
+    float base = d->size ? d->size : th->text + 1;
+    if (ux_button_in(x, ux_cut(&bar, 0, ux_button_w(x, NULL, "A-"), 4), "smaller", NULL, "A-", UX_TEXT, false, base > 9)) d->size = base - 1;
+    if (ux_button_in(x, ux_cut(&bar, 0, ux_button_w(x, NULL, "A+"), 10), "bigger", NULL, "A+", UX_TEXT, false, base < 32)) d->size = base + 1;
+    bool next = ux_key(x, 0x4000003C, false);   // (F3)
+    if (ux_line(x, "find", ux_cut(&bar, 0, fminf(240, bar.w * 0.5f), 10), d->find, sizeof d->find, "Find", UX_ICON_SEARCH) == UX_LINE_ENTER) {
+        ux_focus(x, "find", d->find);     // (Enter: the next, the text kept)
+        next = true;
+    }
+    if (d->find[0]) {
+        if (total && ux_button_in(x, ux_cut(&bar, 0, ux_button_w(x, NULL, "Next"), 10), "next", NULL, "Next", UX_TEXT, false, true)) next = true;
+        char info[64];
+        snprintf(info, sizeof info, total ? "%d found" : "not found", total);
+        ux_text_in(x, bar, info, UX_REGULAR, th->text_sm, th->c[total ? UX_TEXT3 : UX_DANGER], -1);
+        if (total && next)
+            for (int k = 0; k < d->n; k++) {   // the next section with it, round at the end
+                int i = (d->next + k) % d->n;
+                if (d->s[i].hits) { d->jump = i; d->next = i + 1; break; }
+            }
+    }
+    // the contents: the headings (Find's: those holding it), the one in view lit
+    int shown[SECTIONS], ni = 0;
+    for (int i = 0; i < d->n; i++) {
+        if (d->find[0] && !d->s[i].hits) continue;
+        if (!d->s[i].level && d->n > 1 && !d->find[0]) continue;
+        shown[ni++] = i;
+    }
+    float at = ux_scroll_get(x, "text", NULL);
+    int here = 0;
+    for (int i = 0; i < d->n; i++) if (d->s[i].y <= at + 8) here = i;
+    if ((ni > 1 || d->find[0]) && area.w >= 640) {
+        ui2d_rect toc = ux_cut(&area, 0, 230, 12);
+        ux_column_begin(x, toc);
+        ux_scroll_begin(x, "toc", toc);
+        for (int k = 0; k < ni; k++) {
+            section *s = &d->s[shown[k]];
+            ux_push_idi(x, shown[k]);
+            int lv = s->level - 1;
+            float ind = (lv < 0 ? 0 : lv > 4 ? 4 : lv) * 12;
+            ux_indent(x, ind);
+            char note[16] = "";
+            if (d->find[0]) snprintf(note, sizeof note, "%d", s->hits);
+            if (ux_item_note(x, s->title, note, shown[k] == here)) d->jump = shown[k];
+            ux_indent(x, -ind);
+            ux_pop_id(x);
+        }
+        ux_scroll_end(x);
+        ux_column_end(x);
+    }
+    // the text
+    ux_column_begin(x, area);
+    ux_scroll_begin(x, "text", area);
+    ux_indent(x, 8);
+    float top = ux_cursor(x);
+    for (int i = 0; i < d->n; i++) {
+        section *s = &d->s[i];
+        s->y = ux_cursor(x) - top;
+        memcpy(d->buf, d->text + s->at, s->len);
+        d->buf[s->len] = 0;
+        const char *link = ux_markdown(x, s->anchor, d->buf, d->size);
+        if (link) follow(d, link);
+    }
+    ux_space(x, 40);
+    ux_indent(x, -8);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    if (d->jump >= 0 && d->jump < d->n) { ux_scroll_set(x, "text", d->s[d->jump].y, false); d->jump = -1; }
+    return false;                         // (a viewer: nothing to save)
+}
+
+static void doc(const char *name) {       // the editor's docs: docs/<name> beside the executable, or a folder up
+    char p[2048];
+    snprintf(p, sizeof p, "%s/../../docs/%s", ed_plugin_dir(), name);   // (plugins/markdown/ -> the repository's docs/)
+    if (ed_file_time(p) > 0) { ed_open(p); return; }
+    char m[200];
+    snprintf(m, sizeof m, "docs/%s not found", name);
+    ed_log(m);
+}
+
+void menu_ux(ux *x) {                     // its items in the Plugins menu
+    static const char *names[] = { "README.md", "DESIGN.md", "PLUGINS.md", "SYSTEMS.md", "PROGRESS.md" };
+    for (int i = 0; i < 5; i++) {
+        char label[64];
+        snprintf(label, sizeof label, "Docs: %.*s", (int)(strlen(names[i]) - 3), names[i]);
+        if (ux_menu_item(x, label, UX_ICON_FILE_TEXT)) doc(names[i]);
+    }
+}

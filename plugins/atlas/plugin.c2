@@ -1,0 +1,345 @@
+// atlas: the atlas packer (Replay's plugins/atlaspacker; editor/engine/atlas.h). A `.atlas` file packs the pictures beside
+// it into one sheet (`<name>.atlas.png`): New > sprites.atlas (in the Assets panel) packs the folder's *.png.
+// Its tab: the pictures on the left (untick one: left out), the sheet in the middle (as it will be written: hover
+// a frame for its name, click to select), the settings below (sources, padding, the most size, power of two).
+// Every change packs again at once, and so does a picture changed on disk; Ctrl+S writes the sheet and the
+// frames. A cut atlas (`cut: "lcd_on.png"`, or an atlas with no sources: games/LCD's) is the named parts of one
+// picture: Find segments, drag on the picture for a part, rename or delete the selected one.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct sheet {
+    atlas_def d;
+    char path[1024];
+    unsigned char *px;                    // the packed sheet (the engine's memory: ed_free)
+    unsigned long long tex;               // the sheet, ui2d's (ed_image_create / load)
+    int tw, th;                           // the texture's size
+    bool new_tex, dirty, cut;
+    char err[256];
+    char (*names)[256];                   // the pictures it would pack (ed_free), and which are left out
+    _Bool *out;
+    int nnames;
+    double src_time, checked;
+    int sel, hover;
+    char sources[1024], rename[128];
+    float zoom;                           // (0: fit)
+    bool dragging;
+    float dx0, dy0, dx1, dy1;             // a part being marked (cut), in the picture's pixels
+    int parts;
+    ui2d_rect view;                       // where the sheet was drawn, last frame
+    float scale;
+} sheet;
+
+const char *files(void) { return "atlas"; }
+
+static void sources_text(sheet *s) {      // "*.png, rocks"
+    s->sources[0] = 0;
+    for (int i = 0; i < s->d.nsources; i++) {
+        if (i) strncat(s->sources, ", ", sizeof s->sources - strlen(s->sources) - 1);
+        strncat(s->sources, s->d.sources[i], sizeof s->sources - strlen(s->sources) - 1);
+    }
+}
+static void sources_parse(sheet *s) {
+    s->d.nsources = 0;
+    const char *p = s->sources;
+    while (*p && s->d.nsources < ATLAS_SOURCES) {
+        while (*p == ' ' || *p == ',') p++;
+        int n = 0;
+        while (p[n] && p[n] != ',') n++;
+        int e = n;
+        while (e > 0 && p[e - 1] == ' ') e--;
+        if (e > 0 && e < 255) { memcpy(s->d.sources[s->d.nsources], p, e); s->d.sources[s->d.nsources][e] = 0; s->d.nsources++; }
+        p += n;
+    }
+}
+
+static void relist(sheet *s) {
+    if (s->names) ed_free(s->names);
+    if (s->out) ed_free(s->out);
+    s->names = NULL; s->out = NULL;
+    s->nnames = atlas_list(&s->d, s->path, &s->names, &s->out);
+    for (int i = 1; i < s->nnames; i++)   // (by name)
+        for (int j = i; j > 0 && strcmp(s->names[j - 1], s->names[j]) > 0; j--) {
+            char t[256]; _Bool o = s->out[j];
+            memcpy(t, s->names[j], 256); memcpy(s->names[j], s->names[j - 1], 256); memcpy(s->names[j - 1], t, 256);
+            s->out[j] = s->out[j - 1]; s->out[j - 1] = o;
+        }
+}
+static void pack(sheet *s) {
+    if (s->cut) return;
+    if (s->px) ed_free(s->px);
+    s->px = NULL;
+    s->err[0] = 0;
+    atlas_pack(&s->d, s->path, &s->px, s->err, sizeof s->err);
+    relist(s);
+    s->src_time = atlas_sources_time(&s->d, s->path);
+    s->new_tex = true;
+}
+
+void *open(const char *path) {
+    sheet *s = calloc(1, sizeof *s);
+    strncpy(s->path, path, sizeof s->path - 1);
+    atlas_defaults(&s->d);
+    char err[256];
+    if (!atlas_load(&s->d, path, err, sizeof err)) { ed_log(err); free(s); return NULL; }
+    s->cut = atlas_is_cut(&s->d);
+    s->sel = s->hover = -1;
+    sources_text(s);
+    if (s->cut) { s->new_tex = true; if (!s->d.w) atlas_segments(&s->d, path, s->err, 0); }
+    else {
+        int had = s->d.nframes;
+        pack(s);
+        s->dirty = had != s->d.nframes;   // (packed differently from the file: unsaved)
+    }
+    return s;
+}
+
+bool save(void *p, const char *path) {
+    sheet *s = p;
+    if (!s->cut) {
+        char png[1400];
+        atlas_world_file(path, s->d.image, png, sizeof png);
+        if (!s->px || !atlas_write_png(s->px, s->d.w, s->d.h, png)) { ed_log("couldn't write the sheet"); return false; }
+    }
+    if (!atlas_save(&s->d, path)) return false;
+    s->dirty = false;
+    return true;
+}
+
+void close(void *p) {
+    sheet *s = p;
+    if (s->tex) ed_image_free(s->tex);
+    if (s->px) ed_free(s->px);
+    if (s->names) ed_free(s->names);
+    if (s->out) ed_free(s->out);
+    atlas_free(&s->d);
+    free(s);
+}
+
+static void texture(sheet *s) {
+    if (!s->new_tex) return;
+    s->new_tex = false;
+    if (s->tex) ed_image_free(s->tex);
+    s->tex = 0;
+    if (!s->cut) { if (s->px) { s->tex = ed_image_create(s->d.w, s->d.h, s->px); s->tw = s->d.w; s->th = s->d.h; } return; }
+    char file[1400];
+    atlas_world_file(s->path, s->d.image, file, sizeof file);
+    s->tex = ed_image_load(file, &s->tw, &s->th);
+}
+
+static void fit(sheet *s, ui2d_rect r) {   // the sheet's scale and place in r: fit, centred (whole steps when bigger)
+    if (s->tw <= 0 || r.w <= 0) return;
+    float k = (r.w - 16) / s->tw, k2 = (r.h - 16) / s->th;
+    if (k2 < k) k = k2;
+    if (k > 1) k = (float)(int)k;
+    if (k <= 0) k = 0.01f;
+    s->scale = k;
+    s->view = (ui2d_rect){ r.x + (r.w - s->tw * k) / 2, r.y + (r.h - s->th * k) / 2, s->tw * k, s->th * k };
+}
+
+// its tab, on our widgets (editor/ux): what it is; the list | the sheet (narrow: the list under it); the settings
+static void paint(ux *x, ui2d_rect r, sheet *s) {   // the sheet, fit, on squares; the frames outlined
+    ui2d_ctx *u = ux_ui2d(x);
+    const ux_theme *th = ux_get_theme(x);
+    fit(s, r);
+    ui2d_rect_fill(u, r, th->radius, (ui2d_color){ 22, 24, 30, 255 });
+    if (!s->tex || s->tw <= 0) return;
+    ui2d_push_clip(u, r);
+    float k = s->scale, w = s->tw * k, h = s->th * k, x0 = s->view.x, y0 = s->view.y;
+    float q = 8;                          // squares behind it
+    for (float y = 0; y < h; y += q)
+        for (float xx = 0; xx < w; xx += q) {
+            bool dark = ((int)(xx / q) + (int)(y / q)) % 2;
+            ui2d_rect_fill(u, (ui2d_rect){ x0 + xx, y0 + y, xx + q > w ? w - xx : q, y + q > h ? h - y : q }, 0, dark ? (ui2d_color){ 44, 46, 54, 255 } : (ui2d_color){ 56, 58, 66, 255 });
+        }
+    ui2d_image(u, s->tex, (ui2d_rect){ x0, y0, w, h }, (ui2d_rect){ 0, 0, 1, 1 }, (ui2d_color){ 255, 255, 255, 255 });
+    for (int i = 0; i < s->d.nframes; i++) {
+        atlas_frame *f = &s->d.frames[i];
+        ui2d_color c = i == s->sel ? (ui2d_color){ 255, 200, 60, 255 } : i == s->hover ? (ui2d_color){ 120, 200, 255, 255 } : (ui2d_color){ 120, 200, 255, 90 };
+        ui2d_rect_stroke(u, (ui2d_rect){ x0 + f->x * k, y0 + f->y * k, f->w * k, f->h * k }, 0, i == s->sel ? 2 : 1, c);
+    }
+    if (s->dragging) {
+        float ax = s->dx0 < s->dx1 ? s->dx0 : s->dx1, ay = s->dy0 < s->dy1 ? s->dy0 : s->dy1;
+        float bw = s->dx0 < s->dx1 ? s->dx1 - s->dx0 : s->dx0 - s->dx1, bh = s->dy0 < s->dy1 ? s->dy1 - s->dy0 : s->dy0 - s->dy1;
+        ui2d_rect_fill(u, (ui2d_rect){ x0 + ax * k, y0 + ay * k, bw * k, bh * k }, 0, (ui2d_color){ 255, 200, 60, 70 });
+    }
+    ui2d_pop_clip(u);
+    if (s->hover >= 0 && s->hover < s->d.nframes) {   // its name, by the mouse
+        atlas_frame *f = &s->d.frames[s->hover];
+        char label[200];
+        snprintf(label, sizeof label, "%s  %d x %d at %d, %d", f->name, f->w, f->h, f->x, f->y);
+        ui2d_vec2 m = ux_mouse(x);
+        float lw = ux_text_w(x, UX_REGULAR, th->text_sm, label) + 14;
+        ui2d_layer(u, 3);
+        ui2d_rect_fill(u, (ui2d_rect){ m.x + 12, m.y + 14, lw, th->row }, th->radius, th->c[UX_RAISED]);
+        ui2d_rect_stroke(u, (ui2d_rect){ m.x + 12, m.y + 14, lw, th->row }, th->radius, 1, th->c[UX_BORDER]);
+        ux_text_in(x, (ui2d_rect){ m.x + 19, m.y + 14, lw - 10, th->row }, label, UX_REGULAR, th->text_sm, th->c[UX_TEXT], -1);
+        ui2d_layer(u, 0);
+    }
+}
+
+static int frame_at(sheet *s, float px, float py) {   // the last one under a picture point
+    for (int i = s->d.nframes - 1; i >= 0; i--) {
+        atlas_frame *f = &s->d.frames[i];
+        if (px >= f->x && py >= f->y && px < f->x + f->w && py < f->y + f->h) return i;
+    }
+    return -1;
+}
+
+static void remove_frame(sheet *s, int i) {
+    if (i < 0 || i >= s->d.nframes) return;
+    atlas_remove_frame(&s->d, i);
+    s->sel = -1;
+    s->dirty = true;
+}
+
+static void exclude(sheet *s, const char *name, bool out) {   // a picture left out, or back in
+    int at = -1;
+    for (int i = 0; i < s->d.nexclude; i++) if (!strcmp(s->d.exclude[i], name)) at = i;
+    if (out && at < 0 && s->d.nexclude < ATLAS_EXCLUDE) strncpy(s->d.exclude[s->d.nexclude++], name, 255);
+    if (!out && at >= 0) { memmove(s->d.exclude[at], s->d.exclude[at + 1], 256 * (s->d.nexclude - at - 1)); s->d.nexclude--; }
+}
+
+static bool settings(ux *x, sheet *s, ui2d_rect r) {   // a row (two, with the sources)
+    const ux_theme *th = ux_get_theme(x);
+    bool ch = false;
+    if (!s->cut) {
+        ui2d_rect row = ux_cut(&r, 2, th->row, 6);
+        ux_text_in(x, ux_cut(&row, 0, 60, 6), "Sources", UX_REGULAR, th->text_sm, th->c[UX_TEXT2], -1);
+        if (ux_line(x, "sources", row, s->sources, sizeof s->sources, "*.png, a folder, a file (Enter)", NULL) == UX_LINE_ENTER) { sources_parse(s); ch = true; }
+        float pad = (float)s->d.padding;
+        ux_text_in(x, ux_cut(&r, 0, 60, 6), "Padding", UX_REGULAR, th->text_sm, th->c[UX_TEXT2], -1);
+        char pv[16];
+        snprintf(pv, sizeof pv, "%d", s->d.padding);
+        ux_text_in(x, ux_cut(&r, 0, 18, 4), pv, UX_MONO, th->text_sm, th->c[UX_TEXT], 1);
+        if (ux_slider(x, "pad", ux_cut(&r, 0, 90, 12), &pad, 0, 16) && (int)(pad + 0.5f) != s->d.padding) { s->d.padding = (int)(pad + 0.5f); ch = true; }
+        static const char *const sizes[] = { "256", "512", "1024", "2048", "4096", "8192" };
+        int at = 0;
+        for (int i = 0; i < 6; i++) if (atoi(sizes[i]) == s->d.max_size) at = i;
+        ux_text_in(x, ux_cut(&r, 0, ux_text_w(x, UX_REGULAR, th->text_sm, "Most a side") + 4, 6), "Most a side", UX_REGULAR, th->text_sm, th->c[UX_TEXT2], -1);
+        if (ux_enum_in(x, ux_cut(&r, 0, 80, 12), "size", sizes, 6, &at)) { s->d.max_size = atoi(sizes[at]); ch = true; }
+        bool p2 = s->d.power_of_two;
+        if (ux_check(x, ux_cut(&r, 0, ux_check_w(x, "Power of two"), 6), "p2", "Power of two", &p2)) { s->d.power_of_two = p2; ch = true; }
+    } else {
+        if (ux_button_in(x, ux_cut(&r, 0, ux_button_w(x, UX_ICON_SCISSORS, "Find segments"), 10), "segments", UX_ICON_SCISSORS, "Find segments", UX_TEXT, false, true)) {
+            int n = atlas_segments(&s->d, s->path, s->err, sizeof s->err);
+            if (n > 0) s->dirty = true;
+            char m[80];
+            snprintf(m, sizeof m, "%d new segment%s", n < 0 ? 0 : n, n == 1 ? "" : "s");
+            ed_log(n < 0 ? s->err : m);
+        }
+        ux_text_in(x, r, "Drag on the picture to mark a part", UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    }
+    return ch;
+}
+
+static void list_panel(ux *x, sheet *s, ui2d_rect r) {
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_rect bottom = { 0, 0, 0, 0 };
+    if (s->cut && s->sel >= 0 && s->sel < s->d.nframes) bottom = ux_cut(&r, 3, th->row, 6);
+    ux_column_begin(x, r);
+    ux_scroll_begin(x, "list", r);
+    if (!s->cut) {
+        if (!s->nnames) ux_paragraph(x, "No pictures: add sources below (*.png, a folder)", UX_REGULAR, th->text_sm, UX_TEXT3);
+        for (int i = 0; i < s->nnames; i++) {
+            bool in = !s->out[i];
+            ux_push_idi(x, i);
+            ui2d_rect row = ux_row(x, 0);
+            if (ux_check(x, row, "pic", s->names[i], &in)) { exclude(s, s->names[i], !in); pack(s); s->dirty = true; }
+            if (ux_mouse_over(x, row)) {   // (its frame lit on the sheet)
+                char nm[256];
+                strncpy(nm, s->names[i], 255); nm[255] = 0;
+                char *dot = strrchr(nm, '.');
+                if (dot) *dot = 0;
+                for (int k = 0; k < s->d.nframes; k++) if (!strcmp(s->d.frames[k].name, nm)) s->hover = k;
+            }
+            ux_pop_id(x);
+        }
+    } else {
+        for (int i = 0; i < s->d.nframes; i++) {
+            char size[32];
+            snprintf(size, sizeof size, "%d x %d", s->d.frames[i].w, s->d.frames[i].h);
+            ux_push_idi(x, i);
+            if (ux_item_note(x, s->d.frames[i].name, size, i == s->sel)) { s->sel = i; strncpy(s->rename, s->d.frames[i].name, sizeof s->rename - 1); }
+            ux_pop_id(x);
+        }
+    }
+    ux_scroll_end(x);
+    ux_column_end(x);
+    if (bottom.w > 0) {                   // the selected one: renamed (Enter), deleted
+        ui2d_rect del = ux_cut(&bottom, 1, th->row, 4);
+        if (ux_line(x, "rename", bottom, s->rename, sizeof s->rename, "its name (Enter)", NULL) == UX_LINE_ENTER && s->rename[0]) {
+            strncpy(s->d.frames[s->sel].name, s->rename, 127);
+            s->dirty = true;
+        }
+        if (ux_icon_button(x, del, "delete", UX_ICON_TRASH_2, UX_DANGER)) remove_frame(s, s->sel);
+        ux_tip(x, del, "delete_tip", "Delete it (Del)");
+    }
+}
+
+static void sheet_panel(ux *x, sheet *s, ui2d_rect r) {
+    fit(s, r);
+    ux_canvas_io io = ux_canvas(x, r, "sheet");
+    float px = (r.x + io.mouse.x - s->view.x) / s->scale, py = (r.y + io.mouse.y - s->view.y) / s->scale;
+    if (io.hovered) s->hover = frame_at(s, px, py);
+    if (io.clicked && !s->dragging) { s->sel = frame_at(s, px, py); if (s->sel >= 0) strncpy(s->rename, s->d.frames[s->sel].name, sizeof s->rename - 1); }
+    if (s->cut) {                 // marking a part: press, drag, let go
+        if (io.down && io.button == 0) {
+            if (!s->dragging) { s->dragging = true; s->dx0 = px; s->dy0 = py; }
+            s->dx1 = px; s->dy1 = py;
+        } else if (s->dragging) {
+            s->dragging = false;
+            int x0 = (int)(s->dx0 < s->dx1 ? s->dx0 : s->dx1), y0 = (int)(s->dy0 < s->dy1 ? s->dy0 : s->dy1);
+            int x1 = (int)(s->dx0 < s->dx1 ? s->dx1 : s->dx0), y1 = (int)(s->dy0 < s->dy1 ? s->dy1 : s->dy0);
+            if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > s->tw) x1 = s->tw; if (y1 > s->th) y1 = s->th;
+            if (x1 - x0 >= 2 && y1 - y0 >= 2) {
+                char name[32];
+                snprintf(name, sizeof name, "part%d", ++s->parts);
+                atlas_add_frame(&s->d, name, x0, y0, x1 - x0, y1 - y0);   // (the engine's memory: grown by it)
+                s->sel = s->d.nframes - 1;
+                strncpy(s->rename, name, sizeof s->rename - 1);
+                s->dirty = true;
+            }
+        }
+        if (io.hovered && s->sel >= 0 && ux_key(x, 0x7f, false)) remove_frame(s, s->sel);   // (Delete)
+    }
+    paint(x, r, s);
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    sheet *s = p;
+    const ux_theme *th = ux_get_theme(x);
+    double now = ed_now();
+    if (!s->cut && now - s->checked > 1) {   // a picture changed, added or removed: packed again
+        s->checked = now;
+        double t = atlas_sources_time(&s->d, s->path);
+        if (t != s->src_time) { pack(s); s->dirty = true; }
+    }
+    texture(s);
+    // what it is
+    char info[300];
+    long long used = 0;
+    for (int i = 0; i < s->d.nframes; i++) used += (long long)s->d.frames[i].w * s->d.frames[i].h;
+    if (s->cut) snprintf(info, sizeof info, "cut from %s: %d x %d, %d frames%s", s->d.image, s->tw, s->th, s->d.nframes, s->dirty ? ", unsaved" : "");
+    else snprintf(info, sizeof info, "%s: %d x %d, %d frames, %.0f%% used%s%s%s", s->d.image, s->d.w, s->d.h, s->d.nframes,
+                  s->d.w * s->d.h ? 100.0 * used / ((double)s->d.w * s->d.h) : 0.0, s->dirty ? ", unsaved (Ctrl+S writes it)" : "", s->err[0] ? ": " : "", s->err);
+    ux_text_in(x, ux_cut(&area, 2, th->row - 4, 4), info, UX_REGULAR, th->text_sm, th->c[s->err[0] ? UX_WARNING : UX_TEXT2], -1);
+    ui2d_rect set = ux_cut(&area, 3, s->cut ? th->row : th->row * 2 + 6, 6);
+    if (settings(x, s, set)) { pack(s); s->dirty = true; }
+    bool narrow = area.w < 560;
+    ui2d_rect list = narrow ? ux_cut(&area, 3, 150, 6) : ux_cut(&area, 0, 210, 8);
+    s->hover = -1;                        // (the list or the sheet sets it, under the mouse)
+    list_panel(x, s, list);
+    sheet_panel(x, s, area);
+    return s->dirty;
+}
+
+void menu_ux(ux *x) {                     // its items in the Plugins menu
+    if (ux_menu_item(x, "Pack every atlas of assets/", UX_ICON_PACKAGE)) {
+        int n = atlas_pack_all(ed_world_dir());
+        char m[80];
+        snprintf(m, sizeof m, "%d atlas%s packed and written", n, n == 1 ? "" : "es");
+        ed_log(m);
+    }
+}

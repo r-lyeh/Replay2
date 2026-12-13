@@ -1,0 +1,177 @@
+// sfxr: the sound effect editor (.sfx files; editor/engine/sfxr.h: DrPetter's sfxr). The seven generators, Randomize and
+// Mutate on the left; the sound's wave on a strip (Play, or space; Export .wav); its 22 sliders on the right, in
+// their groups. A change plays it again once the slider is let go. A game plays it with rp_sound(w, "name", 1).
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct sound {
+    sfxr_params p, saved;                 // what's edited, and what the file has
+    float *s;                             // its samples (the engine's memory: ed_free)
+    int n;
+    bool changed, pending, autoplay;      // changed: render again; pending: play once the sliders rest
+    unsigned seed;
+    char path[1024];
+    float width;
+} sound;
+
+const char *files(void) { return "sfx"; }
+
+static void render(sound *d) {
+    if (d->s) ed_free(d->s);
+    d->s = NULL;
+    d->n = sfxr_render(&d->p, 1, 4, &d->s);
+    d->changed = false;
+}
+static void play(sound *d) {
+    if (d->changed) render(d);
+    audio_stop(0);
+    audio_samples(d->s, d->n, SFXR_RATE, 1, 0, 1);
+}
+
+void *open(const char *path) {
+    sound *d = calloc(1, sizeof *d);
+    char err[200];
+    if (!sfxr_load(&d->p, path, err, sizeof err)) { ed_log(err); free(d); return NULL; }
+    d->saved = d->p;
+    d->autoplay = true;
+    d->seed = (unsigned)(ed_now() * 1000);
+    strncpy(d->path, path, sizeof d->path - 1);
+    render(d);
+    play(d);                              // heard once it opens (as a model plays, an effect runs)
+    return d;
+}
+
+bool save(void *p, const char *path) {
+    sound *d = p;
+    if (!sfxr_save(&d->p, path)) return false;
+    d->saved = d->p;
+    return true;
+}
+
+void close(void *p) {
+    sound *d = p;
+    if (d->s) ed_free(d->s);
+    free(d);
+}
+
+// its tab, on our widgets (editor/ux): wide, the generators | the wave | the sliders; narrow, the wave above them
+static void paint(ux *x, ui2d_rect r, sound *d) {   // the wave: its peaks, a column a point
+    ui2d_ctx *u = ux_ui2d(x);
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_rect_fill(u, r, th->radius, (ui2d_color){ 24, 26, 32, 255 });
+    float mid = r.y + r.h / 2;
+    ui2d_rect_fill(u, (ui2d_rect){ r.x, mid, r.w, 1 }, 0, (ui2d_color){ 70, 74, 86, 255 });
+    if (!d->s || d->n <= 0) return;
+    int cols = (int)r.w;
+    int span = d->n > SFXR_RATE / 2 ? d->n : SFXR_RATE / 2;   // (the sound across, half a second at least)
+    float per = (float)span / (cols > 0 ? cols : 1);
+    for (int i = 0; i < cols; i++) {
+        int a = (int)(i * per), b = (int)((i + 1) * per);
+        if (a >= d->n) break;
+        if (b > d->n) b = d->n;
+        float lo = 0, hi = 0;
+        for (int k = a; k < b; k++) { if (d->s[k] < lo) lo = d->s[k]; if (d->s[k] > hi) hi = d->s[k]; }
+        ui2d_rect_fill(u, (ui2d_rect){ r.x + i, mid - hi * r.h / 2, 1, (hi - lo) * r.h / 2 + 1 }, 0, (ui2d_color){ 120, 200, 140, 255 });
+    }
+}
+
+static void left(ux *x, sound *d) {
+    static const char *waves[4] = { "square", "sawtooth", "sine", "noise" };
+    const ux_theme *th = ux_get_theme(x);
+    ux_text(x, "Generate", UX_MEDIUM, th->text_sm, UX_TEXT2);
+    for (int i = 0; sfxr_preset_kind(i); i++) {
+        ux_push_idi(x, i);
+        if (ux_button(x, sfxr_preset_label(i))) {
+            sfxr_preset(&d->p, sfxr_preset_kind(i), ++d->seed);
+            d->changed = true;
+            play(d);
+        }
+        ux_pop_id(x);
+    }
+    if (ux_button(x, "Randomize")) { sfxr_randomize(&d->p, ++d->seed); d->changed = true; play(d); }
+    if (ux_button(x, "Mutate")) { sfxr_mutate(&d->p, ++d->seed); d->changed = true; play(d); }
+    ux_space(x, 6);
+    ux_text(x, "Wave", UX_MEDIUM, th->text_sm, UX_TEXT2);
+    int w = d->p.wave;
+    if (ux_prop_enum(x, "Wave", waves, 4, &w)) { d->p.wave = w; d->changed = d->pending = true; }
+    float v = (float)d->p.volume;
+    if (ux_prop_range(x, "Volume", &v, 0, 1)) { d->p.volume = v; d->changed = d->pending = true; }
+    ux_prop_bool(x, "Play on change", &d->autoplay);
+}
+
+static void sliders(ux *x, sound *d) {
+    static bool open_groups[16] = { true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true };
+    const char *group = NULL;
+    int g = -1;
+    bool shown = false;
+    for (int i = 0; sfxr_param(i); i++) {
+        const sfxr_param_info *pi = sfxr_param(i);
+        if (!group || strcmp(group, pi->group)) {   // a group's heading, folding
+            if (shown) ux_group_end(x);
+            group = pi->group;
+            g++;
+            shown = ux_group_begin(x, group, &open_groups[g & 15]);
+        }
+        if (!shown) continue;
+        double *dv = (double *)((char *)&d->p + pi->offset);
+        float f = (float)*dv;
+        if (ux_prop_range(x, pi->label, &f, (float)pi->min, (float)pi->max)) {
+            *dv = f;
+            d->changed = d->pending = true;
+        }
+    }
+    if (shown) ux_group_end(x);
+}
+
+static void wave(ux *x, sound *d, ui2d_rect r) {   // Play, Export, the wave
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_rect bar = ux_cut(&r, 2, th->row, 6);
+    ui2d_rect b = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_PLAY, "Play"), 6);
+    if (ux_button_in(x, b, "play", UX_ICON_PLAY, "Play", UX_TEXT, true, true)) play(d);
+    ux_tip(x, b, "play_tip", "Play (space, or a click on the wave)");
+    b = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_DOWNLOAD, "Export .wav"), 8);
+    if (ux_button_in(x, b, "export", UX_ICON_DOWNLOAD, "Export .wav", UX_TEXT, false, true)) {
+        char out[1100], msg[1200];
+        snprintf(out, sizeof out, "%s", d->path);
+        char *dot = strrchr(out, '.');
+        if (dot) strcpy(dot, ".wav");
+        if (d->changed) render(d);
+        snprintf(msg, sizeof msg, sfxr_save_wav(d->s, d->n, out) ? "wrote %s" : "couldn't write %s", out);
+        ed_log(msg);
+    }
+    char info[96];
+    snprintf(info, sizeof info, "%.2f s, %s%s", d->n / (double)SFXR_RATE, sfxr_wave_name(d->p.wave), audio_ready() ? "" : " (no sound device)");
+    ux_text_in(x, bar, info, UX_REGULAR, th->text_sm, th->c[UX_TEXT2], -1);
+    paint(x, r, d);
+    bool hover = false;
+    if (ux_click(x, r, "wave", &hover) || (hover && ux_key(x, ' ', false))) play(d);
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect r) {
+    sound *d = p;
+    bool before = d->changed;
+    bool narrow = r.w < 760;
+    ui2d_rect area = r;
+    if (narrow) wave(x, d, ux_cut(&area, 2, 150, 8));
+    ui2d_rect l = ux_cut(&area, 0, 170, 10);
+    ui2d_rect sl = narrow ? area : ux_cut(&area, 1, 330, 10);
+    ux_column_begin(x, l);
+    ux_scroll_begin(x, "left", l);
+    left(x, d);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    if (!narrow) wave(x, d, area);
+    ux_column_begin(x, sl);
+    ux_scroll_begin(x, "sliders", sl);
+    sliders(x, d);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    if (d->changed && !before) render(d);           // (the wave shows the change at once)
+    bool changing = d->changed != before || ux_mouse_down(x, 0);
+    if (d->pending && !changing) {                   // a slider let go: hear it
+        d->pending = false;
+        if (d->autoplay) play(d);
+    }
+    return memcmp(&d->p, &d->saved, sizeof d->p) != 0;
+}

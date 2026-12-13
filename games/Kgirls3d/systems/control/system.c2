@@ -1,0 +1,89 @@
+// control: FWK v1's character controller (r-lyeh/FWK, demos/99-controller.c, its "modern" one), number by number,
+// as Replay's games/Kgirls3d.lua: the stick read against the camera (up: away from it), the way she goes smoothed
+// a frame at a time (she glides to a stop), a jump (expo up, circ down), a punch (a dash the way she faces; X late
+// in it: a combo), a kick (X near a jump's top). Her animator plays the take by FWK's frames: idle 0..59, run
+// 65..85, punch 90..101, jump 184..202, kick 203..220 (no fades: FWK has none). Her face (blend shapes, the
+// animator's morphs): a yell and mad eyes while she punches or kicks, a blink every few seconds (now and then
+// two); else the take's own face.
+#import "replay"
+
+static double ease_out_expo(double t) { return t >= 1 ? 1 : 1 - pow(2, -10 * t); }
+static double ease_out_circ(double t) { double v = 1 - (t - 1) * (t - 1); return sqrt(v > 0 ? v : 0); }
+static double ping_pong(double t) { return t < 0.5 ? ease_out_expo(t * 2) : ease_out_circ(1 - (t - 0.5) * 2); }
+static double per_frame(double k, double dt) { return pow(k, dt * 60); }   // (FWK's numbers a frame at 60 fps: any rate)
+
+void tick(rp_world *w, double dt) {
+    rp_node *R = rp_node_at(w, "/data/rules"), *S = rp_node_at(w, "/data/state"), *girl = rp_node_at(w, "/objects/view/girl");
+    if (!R || !S || !girl) return;
+    double U = rp_num(R, "rules.unit"), fps = rp_num(R, "rules.fps"), frames = rp_num(R, "rules.frames");
+    double ax = rp_axis(w, "left", "right", 0), ay = rp_axis(w, "down", "up", 0);
+    bool jump_down = rp_pressed(w, "jump", 0), fire_down = rp_pressed(w, "fire", 0);
+    double x = rp_num(S, "girl.x"), z = rp_num(S, "girl.z"), ry = rp_num(S, "girl.ry");
+    double frame = rp_num(S, "girl.frame") + dt * fps;
+    if (frame >= frames) frame = fmod(frame, frames);   // (the take's end: from its start)
+    // jump: 1.5 s, 6 units up and back down
+    double jump = rp_num(S, "girl.jump"), jump_delta = 1;
+    if (jump_down && jump < 0) jump = 0;
+    if (jump >= 0) {
+        jump += dt;
+        jump_delta = fmin(1, jump / rp_num(R, "rules.jump_time"));
+        if (jump_delta >= 1) jump = -1;
+    }
+    double y = ping_pong(jump_delta) * rp_num(R, "rules.jump_height") * U;
+    // punch: on the ground; half a second, a 2 units dash the way she faces
+    double punch = rp_num(S, "girl.punch"), punch_delta = 1;
+    if (jump_delta >= 1) {
+        if (fire_down && punch < 0) { punch = 0; rp_set_num(S, "girl.ox", x); rp_set_num(S, "girl.oz", z); }
+        if (punch >= 0) {
+            punch += dt;
+            punch_delta = fmin(1, punch / rp_num(R, "rules.punch_time"));
+            if (punch_delta >= 1) punch = -1;
+            else {
+                double e = ease_out_expo(punch_delta), k = 1 - per_frame(1 - e, dt), dash = rp_num(R, "rules.punch_dash") * U;
+                double gx = rp_num(S, "girl.ox") + sin(ry) * e * dash, gz = rp_num(S, "girl.oz") + cos(ry) * e * dash;
+                x += (gx - x) * k; z += (gz - z) * k;
+            }
+        }
+    }
+    // locomotion: the stick against the camera (up: away from it), the way she goes smoothed
+    bool running = ax != 0 || ay != 0;
+    double keep = ay > 0 ? rp_num(R, "rules.keep.up") : rp_num(R, "rules.keep.other");
+    if (punch_delta < 1) keep = rp_num(R, "rules.keep.punching");
+    double fx = x - rp_num(S, "girl.cam.x"), fz = z - rp_num(S, "girl.cam.z"), fl = sqrt(fx * fx + fz * fz);
+    if (fl < 1e-4) { fx = 0; fz = -1; fl = 1; }
+    fx /= fl; fz /= fl;
+    double rx = -fz, rz = fx;             // (right: forward x up)
+    double tx = fx * ay + rx * ax, tz = fz * ay + rz * ax, tl = sqrt(tx * tx + tz * tz);
+    if (tl > 1e-6) { tx /= tl; tz /= tl; }
+    double kk = per_frame(keep, dt);
+    double dx = tx + (rp_num(S, "girl.dx") - tx) * kk, dz = tz + (rp_num(S, "girl.dz") - tz) * kk;
+    double speed = rp_num(R, "rules.speed") * U;
+    x += dx * speed * dt; z += dz * speed * dt;
+    if (dx * dx + dz * dz > 1e-8) ry = atan2(dx, dz);   // (she faces the way she goes)
+    // the frames (FWK's): jump / kick, punch, run, idle
+    double f = frame;
+    if (jump_delta < 1) {
+        if (f >= 203) { if (f > 220) f = 203 + f - 220; }
+        else f = fmax(184, fmin(202, f));
+        if (f > 202 - 4 && f < 208 && fire_down) f = 203;
+    } else if (punch_delta < 1) {
+        f = fmax(90, fmin(101, f));
+        if (f > 101 - 6 && fire_down) f = 101 - 6;
+    } else if (running) {
+        if (f < 65 || f > 85) f = 65;
+    } else if (f > 59) f = 0;
+    rp_set_num(S, "girl.x", x); rp_set_num(S, "girl.y", y); rp_set_num(S, "girl.z", z); rp_set_num(S, "girl.ry", ry);
+    rp_set_num(S, "girl.dx", dx); rp_set_num(S, "girl.dz", dz);
+    rp_set_num(S, "girl.jump", jump); rp_set_num(S, "girl.punch", punch); rp_set_num(S, "girl.frame", f);
+    rp_set_num(girl, "transform3d.x", x); rp_set_num(girl, "transform3d.y", y); rp_set_num(girl, "transform3d.z", z);
+    rp_set_num(girl, "transform3d.ry", ry + rp_num(R, "rules.pivot_yaw"));
+    rp_set_num(girl, "animator.t", f / fps);
+    // her face: 1 fighting, 2 blinking, 0 the take's (written when it changes)
+    double now = rp_time(w), b = fmod(now, 3.4);
+    bool blink = b < 0.13 || (fmod(now, 10.2) > 6.8 && b > 0.26 && b < 0.38);
+    int face = punch_delta < 1 || (jump_delta < 1 && f >= 203) ? 1 : blink ? 2 : 0;
+    if (face != rp_int(S, "girl.face") || !rp_has(girl, "animator.morphs")) {
+        rp_set_int(S, "girl.face", face);
+        rp_set_json(girl, "animator.morphs", face == 1 ? "{ mouthyell: 1, eyesmad: 1 }" : face == 2 ? "{ eyesclose: 1 }" : "{}");
+    }
+}

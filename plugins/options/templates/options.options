@@ -1,0 +1,43 @@
+// an options menu (plugins/options; editor/engine/options.h: how a game shows it)
+{
+  title: "Options",
+  tabs: [
+    { name: "Gameplay", sections: [
+      { name: "General", items: [
+        { id: "difficulty", type: "enum", label: "Difficulty", default: "Normal", values: ["Easy", "Normal", "Hard"] },
+        { id: "hints", type: "bool", label: "Show hints", default: true, tip: "Tips on the screen now and then" },
+        { id: "name", type: "text", label: "Player name", default: "Player", maxlen: 12 },
+      ] },
+    ] },
+    { name: "Video", sections: [
+      { name: "Display", items: [
+        { id: "fullscreen", type: "bool", label: "Full screen", default: false, window: "fullscreen" },
+        { id: "quality", type: "enum", label: "Quality", default: "High", values: ["Low", "Medium", "High"] },
+        { id: "advanced", type: "page", label: "Advanced", tip: "More settings, on a page of their own", sections: [
+          { name: "Effects", items: [
+            { id: "bloom", type: "bool", label: "Bloom", default: true },
+            { id: "shake", type: "slider", label: "Screen shake", default: 1, min: 0, max: 1, step: 0.1, percent: true },
+            { id: "back", type: "button", label: "Back", action: "close", text: "Back" },
+          ] },
+        ] },
+      ] },
+    ] },
+    { name: "Audio", sections: [
+      { name: "Volume", items: [
+        { id: "sfx", type: "slider", label: "Sound effects", default: 1, min: 0, max: 1, step: 0.05, deadzone: 0.02, percent: true, bus: "sfx" },
+        { id: "music", type: "slider", label: "Music", default: 0.8, min: 0, max: 1, step: 0.05, deadzone: 0.02, percent: true, bus: "music" },
+        { id: "voice", type: "slider", label: "Voices", default: 1, min: 0, max: 1, step: 0.05, deadzone: 0.02, percent: true, bus: "voice" },
+      ] },
+    ] },
+    { name: "Controls", sections: [
+      { name: "Keys", items: [
+        { id: "key_jump", type: "key", label: "Jump", action: "jump", default: "" },
+      ] },
+      { name: "Pad", items: [
+        { id: "deadzone", type: "slider", label: "Stick dead zone", default: 0.15, min: 0, max: 0.5, step: 0.01, fmt: "%.2f" },
+        { id: "invert", type: "bool", label: "Invert Y", default: false },
+        { id: "rumble", type: "bool", label: "Vibration", default: true },
+      ] },
+    ] },
+  ],
+}

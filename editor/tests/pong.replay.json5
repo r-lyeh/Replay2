@@ -1,0 +1,23 @@
+{
+  world: "pong",
+  ticks: 3600,
+  hash: "48c2a74124166e21",
+  inputs: [
+    [30, "w", true, 1],
+    [90, "w", false, 1],
+    [200, "s", true, 1],
+    [330, "s", false, 1],
+    [600, "w", true, 1],
+    [640, "w", false, 1],
+    [900, "s", true, 1],
+    [1000, "s", false, 1],
+    [1500, "w", true, 1],
+    [1530, "w", false, 1],
+    [2000, "space", true, 1],
+    [2001, "space", false, 1],
+    [2400, "s", true, 1],
+    [2600, "s", false, 1],
+    [3000, "w", true, 1],
+    [3100, "w", false, 1],
+  ],
+}

@@ -1,0 +1,642 @@
+// spriteanim: the sprite animator (Replay's plugins/spriteanim): .anim files, a spritesheet's animations frame by
+// frame (JSON5, Replay's version 2):
+//     { version: 2, sheet: "slime.png", anims: [ { name: "idle", frames: [
+//         { rect: [0, 0, 32, 32], pivot: [16, 29], pause: 160, hits: [[5, 14, 27, 30]], jump: 1, events: ['sound("x")'] } ] } ] }
+// rect: x0, y0, x1, y1 in the sheet; pivot: the anchor, from the rect's top left; pause: ms; jump: where it goes after
+// the frame ("" the next frame, after the last it ends; 1 the first: a loop; "idle 2" another animation's frame);
+// events: sent as the frame shows; hits: up to 10 hitboxes, from the rect's top left.
+// Left: the animations (+, rename, delete) and the frames of the one picked. Middle: the sheet (the wheel zooms,
+// the middle button pans); Frames tool: drag on nothing a new frame, drag the one picked to move it, its corner to
+// size it, right-click: its anchor there; Hitboxes tool: drag a new hitbox on the frame picked. Right: the preview
+// (Space: play / pause) at its anchor, and the frame's fields. Ctrl+Z / Ctrl+Y, Ctrl+S.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+enum { ANIMS = 64, FRAMES = 128, HITS = 10, UNDO = 64 };
+
+typedef struct aframe {
+    int r[4], pivot[2], pause, nhits, hits[HITS][4];
+    char jump[48], events[256];           // (events: one a line)
+} aframe;
+typedef struct anim { char name[48]; aframe f[FRAMES]; int n; } anim;
+
+typedef struct adoc {
+    char path[1024], dir[1024];
+    char sheet[256];
+    anim *a;                              // ANIMS of them
+    int na, cur, frame;                   // the animation and frame picked
+    char *saved, *undo[UNDO], *redo[UNDO];
+    int nundo, nredo;
+    // the sheet's picture
+    unsigned long long tex;               // ui2d's (ed_image_load)
+    int tw, th;
+    char tex_of[256];
+    // the sheet view
+    float zoom, cx, cy;
+    bool fitted;
+    int tool;                             // 0 frames, 1 hitboxes
+    int drag;                             // 0 none, 1 new rect, 2 move frame, 3 size frame, 4 new hitbox, 5 pan
+    float ax, ay, bx, by;                 // the drag, in sheet pixels
+    int orig[4];
+    float pmx, pmy, pcx, pcy;
+    ui2d_rect view;
+    float mx, my;                         // the mouse, in sheet pixels
+    // the preview
+    bool playing;
+    int pa, pf;                           // what plays: animation, frame
+    double pt;                            // ms into the frame
+    double last;
+    char rename[48];
+} adoc;
+
+const char *files(void) { return "anim"; }
+
+static aframe *cur_frame(adoc *d) { return d->cur < d->na && d->frame < d->a[d->cur].n ? &d->a[d->cur].f[d->frame] : NULL; }
+
+// ---- the file ----------------------------------------------------------------------------------------------------
+
+static value ints(const int *v, int n) { value l = value_list(); for (int i = 0; i < n; i++) value_push(&l, value_num(v[i])); return l; }
+
+static char *encode(adoc *d) {
+    value o = value_obj();
+    value_set(&o, "version", value_num(2));
+    value_set(&o, "sheet", value_str(d->sheet));
+    value as = value_list();
+    for (int i = 0; i < d->na; i++) {
+        anim *A = &d->a[i];
+        value a = value_obj();
+        value_set(&a, "name", value_str(A->name));
+        value fs = value_list();
+        for (int k = 0; k < A->n; k++) {
+            aframe *f = &A->f[k];
+            value fo = value_obj();
+            value_set(&fo, "rect", ints(f->r, 4));
+            value_set(&fo, "pivot", ints(f->pivot, 2));
+            value_set(&fo, "pause", value_num(f->pause));
+            if (f->nhits) { value h = value_list(); for (int j = 0; j < f->nhits; j++) value_push(&h, ints(f->hits[j], 4)); value_set(&fo, "hits", h); }
+            if (f->jump[0]) {
+                char *end;
+                long v = strtol(f->jump, &end, 10);
+                value_set(&fo, "jump", !*end ? value_num(v) : value_str(f->jump));
+            }
+            if (f->events[0]) {
+                value ev = value_list();
+                char line[256];
+                for (const char *p = f->events; *p;) {
+                    const char *e = strchr(p, '\n');
+                    int l = e ? (int)(e - p) : (int)strlen(p);
+                    snprintf(line, sizeof line, "%.*s", l, p);
+                    if (line[0]) value_push(&ev, value_str(line));
+                    p = e ? e + 1 : p + l;
+                }
+                value_set(&fo, "events", ev);
+            }
+            value_push(&fs, fo);
+        }
+        value_set(&a, "frames", fs);
+        value_push(&as, a);
+    }
+    value_set(&o, "anims", as);
+    char *body = value_write(&o);
+    value_free(&o);
+    const char *head = "// a sprite animation (plugins/spriteanim): a sheet's frames\n";
+    char *t = malloc(strlen(head) + strlen(body) + 1);
+    strcpy(t, head);
+    strcat(t, body);
+    ed_free(body);
+    return t;
+}
+
+static void read_ints(const value *l, int *out, int n) {
+    if (!l || l->kind != V_LIST) return;
+    for (int i = 0; i < n && i < l->count; i++) if (l->items[i].kind == V_NUM) out[i] = (int)floor(l->items[i].n + 0.5);
+}
+
+static bool decode(adoc *d, const char *text, char *err, int cap) {
+    value o;
+    if (!value_parse(text, &o, err, cap)) return false;
+    d->na = 0;
+    snprintf(d->sheet, sizeof d->sheet, "%s", ed_str(&o, "sheet", ""));
+    const value *as = value_get(&o, "anims");
+    for (int i = 0; as && as->kind == V_LIST && i < as->count && d->na < ANIMS; i++) {
+        const value *a = &as->items[i];
+        anim *A = &d->a[d->na++];
+        memset(A, 0, sizeof *A);
+        snprintf(A->name, sizeof A->name, "%s", ed_str(a, "name", "anim"));
+        const value *fs = value_get(a, "frames");
+        for (int k = 0; fs && fs->kind == V_LIST && k < fs->count && A->n < FRAMES; k++) {
+            const value *f = &fs->items[k];
+            aframe *F = &A->f[A->n++];
+            memset(F, 0, sizeof *F);
+            read_ints(value_get(f, "rect"), F->r, 4);
+            read_ints(value_get(f, "pivot"), F->pivot, 2);
+            F->pause = (int)ed_num(f, "pause", 100);
+            const value *h = value_get(f, "hits");
+            for (int j = 0; h && h->kind == V_LIST && j < h->count && F->nhits < HITS; j++) read_ints(&h->items[j], F->hits[F->nhits++], 4);
+            const value *jv = value_get(f, "jump");
+            if (jv && jv->kind == V_NUM) snprintf(F->jump, sizeof F->jump, "%d", (int)jv->n);
+            else if (jv && jv->kind == V_STR) snprintf(F->jump, sizeof F->jump, "%s", jv->s);
+            const value *ev = value_get(f, "events");
+            for (int j = 0; ev && ev->kind == V_LIST && j < ev->count; j++)
+                if (ev->items[j].kind == V_STR) {
+                    int l = (int)strlen(F->events);
+                    snprintf(F->events + l, sizeof F->events - l, "%s%s", l ? "\n" : "", ev->items[j].s);
+                }
+        }
+    }
+    value_free(&o);
+    if (!d->na) { d->na = 1; memset(&d->a[0], 0, sizeof d->a[0]); strcpy(d->a[0].name, "idle"); }
+    if (d->cur >= d->na) d->cur = d->na - 1;
+    if (d->frame >= d->a[d->cur].n) d->frame = d->a[d->cur].n ? d->a[d->cur].n - 1 : 0;
+    return true;
+}
+
+static void snapshot(adoc *d) {
+    if (d->nundo == UNDO) { free(d->undo[0]); memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+    d->undo[d->nundo++] = encode(d);
+    for (int i = 0; i < d->nredo; i++) free(d->redo[i]);
+    d->nredo = 0;
+}
+
+static void undo_redo(adoc *d, bool redo) {
+    char **from = redo ? d->redo : d->undo, **to = redo ? d->undo : d->redo;
+    int *nf = redo ? &d->nredo : &d->nundo, *nt = redo ? &d->nundo : &d->nredo;
+    if (!*nf) return;
+    if (*nt < UNDO) to[(*nt)++] = encode(d);
+    char *t = from[--*nf], e[100];
+    decode(d, t, e, sizeof e);
+    free(t);
+}
+
+void *open(const char *path) {
+    adoc *d = calloc(1, sizeof *d);
+    d->a = calloc(ANIMS, sizeof *d->a);
+    strncpy(d->path, path, sizeof d->path - 1);
+    strcpy(d->dir, d->path);
+    char *s = strrchr(d->dir, '/'), *b = strrchr(d->dir, '\\');
+    if (b > s) s = b;
+    if (s) s[1] = 0; else d->dir[0] = 0;
+    int len;
+    char *t = ed_read_file(path, &len);
+    char e[200] = "";
+    if (!t || !decode(d, len ? t : "{}", e, sizeof e)) {
+        char m[300];
+        snprintf(m, sizeof m, "%s (an empty animation instead)", t ? e : "can't read it");
+        ed_log(m);
+        decode(d, "{}", e, sizeof e);
+    }
+    if (t) ed_free(t);
+    d->saved = encode(d);
+    d->fitted = true;
+    d->playing = true;
+    d->last = ed_now();
+    return d;
+}
+
+void close(void *p) {
+    adoc *d = p;
+    if (d->tex) ed_image_free(d->tex);
+    for (int i = 0; i < d->nundo; i++) free(d->undo[i]);
+    for (int i = 0; i < d->nredo; i++) free(d->redo[i]);
+    free(d->saved); free(d->a); free(d);
+}
+
+bool save(void *p, const char *path) {
+    adoc *d = p;
+    char *t = encode(d);
+    bool ok = ed_write_file(path, t, (int)strlen(t));
+    if (ok) { free(d->saved); d->saved = t; } else free(t);
+    return ok;
+}
+
+// ---- the preview: anim.lua's step (pause, then jump) ---------------------------------------------------------
+
+static void jump(adoc *d) {               // after pa/pf's pause: where it goes
+    aframe *f = &d->a[d->pa].f[d->pf];
+    if (!f->jump[0]) { if (d->pf + 1 < d->a[d->pa].n) d->pf++; else d->playing = false; return; }
+    char name[48];
+    int k = 1;
+    char *end;
+    long v = strtol(f->jump, &end, 10);
+    if (!*end) { d->pf = (int)v - 1; }
+    else {
+        if (sscanf(f->jump, "%47s %d", name, &k) < 1) return;
+        for (int i = 0; i < d->na; i++) if (!strcmp(d->a[i].name, name)) { d->pa = i; d->pf = k - 1; break; }
+    }
+    if (d->pf < 0 || d->pf >= d->a[d->pa].n) d->pf = 0;
+}
+
+static void step(adoc *d, double dt) {
+    if (d->pa >= d->na || !d->a[d->pa].n) return;
+    if (d->pf >= d->a[d->pa].n) d->pf = 0;
+    d->pt += dt * 1000;
+    for (int guard = 0; guard < 64 && d->playing; guard++) {
+        int p = d->a[d->pa].f[d->pf].pause;
+        if (p <= 0) p = 1;
+        if (d->pt < p) break;
+        d->pt -= p;
+        jump(d);
+    }
+}
+
+// ---- the sheet ---------------------------------------------------------------------------------------------------
+
+static float fit_of(adoc *d) {
+    if (d->view.w <= 0 || d->tw <= 0) return 1;
+    float k = (d->view.w - 16) / d->tw, k2 = (d->view.h - 16) / d->th;
+    return k < k2 ? k : k2;
+}
+static void to_screen(adoc *d, float x, float y, float *sx, float *sy) {
+    *sx = d->view.x + d->view.w / 2 + (x - d->cx) * d->zoom;
+    *sy = d->view.y + d->view.h / 2 + (y - d->cy) * d->zoom;
+}
+static ui2d_rect srect(adoc *d, float x0, float y0, float x1, float y1) {
+    float a, b, c, e;
+    to_screen(d, x0, y0, &a, &b);
+    to_screen(d, x1, y1, &c, &e);
+    return (ui2d_rect){ a, b, c - a, e - b };
+}
+static const ui2d_color HITC[HITS] = { { 255, 80, 80, 255 }, { 80, 160, 255, 255 }, { 255, 200, 60, 255 }, { 120, 230, 120, 255 },
+                                      { 230, 120, 230, 255 }, { 80, 230, 230, 255 }, { 255, 150, 80, 255 }, { 180, 180, 255, 255 },
+                                      { 200, 255, 120, 255 }, { 255, 255, 255, 255 } };
+
+static void outline(ui2d_ctx *u, ui2d_rect r, ui2d_color c) { ui2d_rect_stroke(u, r, 0, 1, c); }
+
+// its tab, on our widgets (editor/ux): the animations and frames | the tools, the sheet | the preview, the frame's
+// properties (narrow: the sheet on top, the rest under it)
+static void paint_sheet(ux *x, ui2d_rect r, adoc *d) {
+    ui2d_ctx *u = ux_ui2d(x);
+    d->view = r;
+    ui2d_rect_fill(u, r, ux_get_theme(x)->radius, (ui2d_color){ 30, 31, 36, 255 });
+    if (d->fitted) { d->zoom = fit_of(d); d->cx = d->tw / 2.0f; d->cy = d->th / 2.0f; }
+    ui2d_push_clip(u, r);
+    if (d->tex) {
+        ui2d_rect s = srect(d, 0, 0, (float)d->tw, (float)d->th);
+        ui2d_rect_fill(u, s, 0, (ui2d_color){ 50, 50, 56, 255 });
+        ui2d_image(u, d->tex, s, (ui2d_rect){ 0, 0, 1, 1 }, (ui2d_color){ 255, 255, 255, 255 });
+    }
+    anim *A = &d->a[d->cur];
+    for (int k = 0; k < A->n; k++) {
+        aframe *f = &A->f[k];
+        ui2d_rect fr = srect(d, (float)f->r[0], (float)f->r[1], (float)f->r[2], (float)f->r[3]);
+        outline(u, fr, k == d->frame ? (ui2d_color){ 255, 170, 60, 255 } : (ui2d_color){ 160, 160, 170, 160 });
+        if (k != d->frame) continue;
+        for (int j = 0; j < f->nhits; j++) {
+            int *h = f->hits[j];
+            outline(u, srect(d, (float)(f->r[0] + h[0]), (float)(f->r[1] + h[1]), (float)(f->r[0] + h[2]), (float)(f->r[1] + h[3])), HITC[j]);
+        }
+        float px, py;
+        to_screen(d, f->r[0] + f->pivot[0] + 0.5f, f->r[1] + f->pivot[1] + 0.5f, &px, &py);
+        ui2d_rect_fill(u, (ui2d_rect){ px - 6, py, 13, 1 }, 0, (ui2d_color){ 255, 255, 255, 255 });
+        ui2d_rect_fill(u, (ui2d_rect){ px, py - 6, 1, 13 }, 0, (ui2d_color){ 255, 255, 255, 255 });
+        ui2d_rect_fill(u, (ui2d_rect){ fr.x + fr.w - 4, fr.y + fr.h - 4, 8, 8 }, 1, (ui2d_color){ 255, 170, 60, 255 });   // (its corner: size it)
+    }
+    if (d->drag == 1 || d->drag == 4) {
+        float x0 = fminf(d->ax, d->bx), y0 = fminf(d->ay, d->by), x1 = fmaxf(d->ax, d->bx), y1 = fmaxf(d->ay, d->by);
+        outline(u, srect(d, floorf(x0), floorf(y0), ceilf(x1), ceilf(y1)), d->drag == 1 ? (ui2d_color){ 255, 170, 60, 255 } : HITC[cur_frame(d) ? cur_frame(d)->nhits % HITS : 0]);
+    }
+    ui2d_pop_clip(u);
+}
+
+static void sheet_input(ux *x, adoc *d, ui2d_rect rr) {
+    d->view = rr;
+    ux_canvas_io r = ux_canvas(x, rr, "sheet");
+    float smx = rr.x + r.mouse.x, smy = rr.y + r.mouse.y;
+    if (d->zoom <= 0) return;
+    d->mx = d->cx + (smx - d->view.x - d->view.w / 2) / d->zoom;
+    d->my = d->cy + (smy - d->view.y - d->view.h / 2) / d->zoom;
+    if (r.wheel != 0) {
+        float nz = r.wheel > 0 ? d->zoom * 1.25f : d->zoom / 1.25f;
+        if (nz < 0.25f) nz = 0.25f;
+        if (nz > 32) nz = 32;
+        d->cx = d->mx - (smx - d->view.x - d->view.w / 2) / nz;
+        d->cy = d->my - (smy - d->view.y - d->view.h / 2) / nz;
+        d->zoom = nz;
+        d->fitted = false;
+    }
+    aframe *f = cur_frame(d);
+    if (r.pressed && r.button == 2) { d->drag = 5; d->pmx = smx; d->pmy = smy; d->pcx = d->cx; d->pcy = d->cy; d->fitted = false; }
+    if (r.pressed && r.button == 1 && f) {   // the anchor here
+        snapshot(d);
+        f->pivot[0] = (int)floorf(d->mx) - f->r[0];
+        f->pivot[1] = (int)floorf(d->my) - f->r[1];
+    }
+    if (r.pressed && r.button == 0 && !d->drag) {
+        d->ax = d->bx = d->mx; d->ay = d->by = d->my;
+        bool in = f && d->mx >= f->r[0] && d->mx < f->r[2] && d->my >= f->r[1] && d->my < f->r[3];
+        float cxs, cys;
+        if (f) to_screen(d, (float)f->r[2], (float)f->r[3], &cxs, &cys);
+        bool corner = f && fabsf(smx - cxs) < 8 && fabsf(smy - cys) < 8;
+        if (d->tool == 1) d->drag = f ? 4 : 0;
+        else if (corner) d->drag = 3;
+        else if (in) d->drag = 2;
+        else {                            // another frame of this animation: pick it; else a new one
+            anim *A = &d->a[d->cur];
+            int hit = -1;
+            for (int k = 0; k < A->n; k++) if (d->mx >= A->f[k].r[0] && d->mx < A->f[k].r[2] && d->my >= A->f[k].r[1] && d->my < A->f[k].r[3]) hit = k;
+            if (hit >= 0) { d->frame = hit; d->drag = 0; }
+            else d->drag = 1;
+        }
+        if (d->drag == 2 || d->drag == 3) { snapshot(d); memcpy(d->orig, f->r, sizeof d->orig); }
+    }
+    if (d->drag) {
+        bool down = r.down;
+        d->bx = d->mx; d->by = d->my;
+        f = cur_frame(d);
+        if (d->drag == 5) { d->cx = d->pcx - (smx - d->pmx) / d->zoom; d->cy = d->pcy - (smy - d->pmy) / d->zoom; }
+        if (d->drag == 2 && f) {
+            int dx = (int)floorf(d->bx) - (int)floorf(d->ax), dy = (int)floorf(d->by) - (int)floorf(d->ay);
+            f->r[0] = d->orig[0] + dx; f->r[1] = d->orig[1] + dy; f->r[2] = d->orig[2] + dx; f->r[3] = d->orig[3] + dy;
+        }
+        if (d->drag == 3 && f) {
+            f->r[2] = (int)ceilf(d->bx); f->r[3] = (int)ceilf(d->by);
+            if (f->r[2] < f->r[0] + 1) f->r[2] = f->r[0] + 1;
+            if (f->r[3] < f->r[1] + 1) f->r[3] = f->r[1] + 1;
+        }
+        if (!down) {
+            int x0 = (int)floorf(fminf(d->ax, d->bx)), y0 = (int)floorf(fminf(d->ay, d->by)), x1 = (int)ceilf(fmaxf(d->ax, d->bx)), y1 = (int)ceilf(fmaxf(d->ay, d->by));
+            if (d->drag == 1 && x1 - x0 >= 2 && y1 - y0 >= 2 && d->a[d->cur].n < FRAMES) {   // a new frame after the one picked
+                snapshot(d);
+                anim *A = &d->a[d->cur];
+                int at = A->n ? d->frame + 1 : 0;
+                memmove(A->f + at + 1, A->f + at, (A->n - at) * sizeof *A->f);
+                A->n++;
+                aframe *nf = &A->f[at];
+                memset(nf, 0, sizeof *nf);
+                nf->r[0] = x0; nf->r[1] = y0; nf->r[2] = x1; nf->r[3] = y1;
+                nf->pivot[0] = (x1 - x0) / 2; nf->pivot[1] = (y1 - y0) / 2;
+                nf->pause = at ? A->f[at - 1].pause : 100;
+                if (at && !strcmp(A->f[at - 1].jump, "1") && at == A->n - 1) { A->f[at - 1].jump[0] = 0; strcpy(nf->jump, "1"); }   // (the loop moves to the last)
+                d->frame = at;
+            }
+            if (d->drag == 4 && f && f->nhits < HITS && x1 - x0 >= 1 && y1 - y0 >= 1) {
+                snapshot(d);
+                int *h = f->hits[f->nhits++];
+                h[0] = x0 - f->r[0]; h[1] = y0 - f->r[1]; h[2] = x1 - f->r[0]; h[3] = y1 - f->r[1];
+            }
+            d->drag = 0;
+        }
+    }
+}
+
+// ---- the panels ----------------------------------------------------------------------------------------------
+
+static void two_buttons(ux *x, const char *a, bool aon, bool *ha, const char *b, bool bon, bool *hb, const char *aicon) {
+    ui2d_rect row = ux_row(x, 0);
+    ui2d_rect ra = ux_cut(&row, 0, ux_button_w(x, aicon, a), 4), rb = ux_cut(&row, 0, ux_button_w(x, NULL, b), 4);
+    *ha = ux_button_in(x, ra, a, aicon, a, UX_TEXT, false, aon);
+    *hb = ux_button_in(x, rb, b, NULL, b, UX_TEXT, false, bon);
+}
+
+static void left(ux *x, adoc *d) {
+    const ux_theme *th = ux_get_theme(x);
+    ux_text(x, "Animations", UX_MEDIUM, th->text_sm, UX_TEXT2);
+    for (int i = 0; i < d->na; i++) {
+        ux_push_idi(x, i);
+        char note[16];
+        snprintf(note, sizeof note, "%d", d->a[i].n);
+        if (ux_item_note(x, d->a[i].name, note, i == d->cur)) {
+            d->cur = i; d->frame = 0; d->pa = i; d->pf = 0; d->pt = 0; d->playing = true;
+            snprintf(d->rename, sizeof d->rename, "%s", d->a[i].name);
+        }
+        ux_pop_id(x);
+    }
+    bool add, del;
+    two_buttons(x, "New", d->na < ANIMS, &add, "Delete", d->na > 1, &del, UX_ICON_PLUS);
+    if (add) {
+        snapshot(d);
+        anim *A = &d->a[d->na];
+        memset(A, 0, sizeof *A);
+        snprintf(A->name, sizeof A->name, "anim%d", d->na + 1);
+        d->cur = d->na++;
+        d->frame = 0;
+        snprintf(d->rename, sizeof d->rename, "%s", A->name);
+    }
+    if (del) {
+        snapshot(d);
+        memmove(d->a + d->cur, d->a + d->cur + 1, (d->na - d->cur - 1) * sizeof *d->a);
+        d->na--;
+        if (d->cur >= d->na) d->cur = d->na - 1;
+        d->frame = 0; d->pa = d->cur; d->pf = 0;
+    }
+    ui2d_rect row = ux_row(x, 0);
+    bool differs = d->rename[0] && strcmp(d->rename, d->a[d->cur].name);
+    ui2d_rect rb = ux_cut(&row, 1, ux_button_w(x, NULL, "Rename"), 4);
+    int e = ux_line(x, "rename", row, d->rename, sizeof d->rename, d->a[d->cur].name, UX_ICON_PENCIL);
+    if ((ux_button_in(x, rb, "renameb", NULL, "Rename", UX_TEXT, false, differs) || e == UX_LINE_ENTER) && differs) {
+        snapshot(d);
+        snprintf(d->a[d->cur].name, sizeof d->a[d->cur].name, "%s", d->rename);
+    }
+    ux_separator(x);
+    ux_text(x, "Frames", UX_MEDIUM, th->text_sm, UX_TEXT2);
+    anim *A = &d->a[d->cur];
+    for (int k = 0; k < A->n; k++) {
+        ux_push_idi(x, 1000 + k);
+        char label[32], note[80];
+        snprintf(label, sizeof label, "%d  %dx%d", k + 1, A->f[k].r[2] - A->f[k].r[0], A->f[k].r[3] - A->f[k].r[1]);
+        snprintf(note, sizeof note, "%d ms%s%s", A->f[k].pause, A->f[k].jump[0] ? " -> " : "", A->f[k].jump);
+        if (ux_item_note(x, label, note, k == d->frame)) d->frame = k;
+        ux_pop_id(x);
+    }
+    bool dup, delf;
+    two_buttons(x, "Duplicate", A->n && A->n < FRAMES, &dup, "Delete ", A->n > 0, &delf, UX_ICON_COPY);
+    if (dup) {
+        snapshot(d);
+        memmove(A->f + d->frame + 1, A->f + d->frame, (A->n - d->frame) * sizeof *A->f);
+        A->n++;
+        d->frame++;
+    }
+    if (delf) {
+        snapshot(d);
+        memmove(A->f + d->frame, A->f + d->frame + 1, (A->n - d->frame - 1) * sizeof *A->f);
+        A->n--;
+        if (d->frame >= A->n && d->frame) d->frame--;
+    }
+}
+
+static void paint_preview(ux *x, ui2d_rect r, adoc *d) {
+    ui2d_ctx *u = ux_ui2d(x);
+    ui2d_rect_fill(u, r, 4, (ui2d_color){ 24, 25, 30, 255 });
+    if (!d->tex || d->pa >= d->na || !d->a[d->pa].n) return;
+    if (d->pf >= d->a[d->pa].n) d->pf = 0;
+    aframe *f = &d->a[d->pa].f[d->pf];
+    float w = (float)(f->r[2] - f->r[0]), h = (float)(f->r[3] - f->r[1]);
+    if (w <= 0 || h <= 0) return;
+    float k = floorf(fminf((r.w - 20) / w, (r.h - 20) / h));
+    if (k < 1) k = fminf((r.w - 20) / w, (r.h - 20) / h);
+    if (k > 8) k = 8;
+    float ox = r.x + r.w / 2, oy = r.y + r.h * 0.75f;   // (the anchor: low in the middle)
+    float x0 = ox - f->pivot[0] * k, y0 = oy - f->pivot[1] * k;
+    ui2d_push_clip(u, r);
+    ui2d_rect_fill(u, (ui2d_rect){ r.x + 6, oy, r.w - 12, 1 }, 0, (ui2d_color){ 70, 70, 80, 255 });
+    ui2d_image(u, d->tex, (ui2d_rect){ x0, y0, w * k, h * k }, (ui2d_rect){ (float)f->r[0] / d->tw, (float)f->r[1] / d->th, w / d->tw, h / d->th },
+               (ui2d_color){ 255, 255, 255, 255 });
+    for (int j = 0; j < f->nhits; j++) {
+        int *hb = f->hits[j];
+        outline(u, (ui2d_rect){ x0 + hb[0] * k, y0 + hb[1] * k, (hb[2] - hb[0]) * k, (hb[3] - hb[1]) * k }, HITC[j]);
+    }
+    ui2d_pop_clip(u);
+}
+
+static bool events(ux *x, aframe *f) {   // one a line: a field each, and an empty one under them for another
+    char lines[9][256];
+    int n = 0;
+    const char *s = f->events;
+    while (*s && n < 8) {
+        const char *e = strchr(s, '\n');
+        int len = e ? (int)(e - s) : (int)strlen(s);
+        if (len > 255) len = 255;
+        memcpy(lines[n], s, len); lines[n][len] = 0;
+        n++;
+        s = e ? e + 1 : s + len;
+    }
+    bool ch = false;
+    int shown = n < 8 ? n + 1 : n;
+    if (n < 8) lines[n][0] = 0;
+    for (int i = 0; i < shown; i++) {
+        ux_push_idi(x, i);
+        ch |= ux_input(x, "ev", ux_row(x, 0), lines[i], sizeof lines[i], i == n ? "sound(\"step\")" : "");
+        ux_pop_id(x);
+    }
+    if (!ch) return false;
+    char out[256] = "";
+    int at = 0;
+    for (int i = 0; i < shown; i++) {
+        if (!lines[i][0]) continue;   // (emptied: gone)
+        at += snprintf(out + at, at < (int)sizeof out ? sizeof out - at : 0, "%s%s", at ? "\n" : "", lines[i]);
+        if (at >= (int)sizeof out) break;
+    }
+    snprintf(f->events, sizeof f->events, "%s", out);
+    return true;
+}
+
+static void right(ux *x, adoc *d) {
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_rect row = ux_row(x, 0);
+    const char *pl = d->playing ? "Pause" : "Play", *pi = d->playing ? UX_ICON_PAUSE : UX_ICON_PLAY;
+    if (ux_button_in(x, ux_cut(&row, 0, ux_button_w(x, pi, pl), 8), "play", pi, pl, UX_TEXT, false, true)) {
+        if (!d->playing && d->pa == d->cur) d->pt = 0;
+        d->playing = !d->playing;
+    }
+    char info[96];
+    snprintf(info, sizeof info, "%s, frame %d", d->pa < d->na ? d->a[d->pa].name : "-", d->pf + 1);
+    ux_text_in(x, row, info, UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    paint_preview(x, ux_row(x, 200), d);
+    aframe *f = cur_frame(d);
+    if (!f) { ux_paragraph(x, "No frame: drag one on the sheet (the Frames tool)", UX_REGULAR, th->text_sm, UX_TEXT3); return; }
+    char *before = encode(d);             // (a change: this goes on the undo list)
+    bool ch = false;
+    static bool g[2] = { true, true };
+    if (ux_group_begin(x, "Frame", &g[0])) {
+        ch |= ux_prop_int(x, "Left", &f->r[0]);
+        ch |= ux_prop_int(x, "Top", &f->r[1]);
+        ch |= ux_prop_int(x, "Right", &f->r[2]);
+        ch |= ux_prop_int(x, "Bottom", &f->r[3]);
+        ch |= ux_prop_int(x, "Anchor x", &f->pivot[0]);
+        ch |= ux_prop_int(x, "Anchor y", &f->pivot[1]);
+        ch |= ux_prop_int_in(x, "Pause (ms)", &f->pause, 1, 60000);
+        ch |= ux_prop_text(x, "Jump to", f->jump, sizeof f->jump);
+        ux_text(x, "Anchor: right-click the sheet. Jump: blank the next, 1 the first, idle 2", UX_REGULAR, th->text_sm, UX_TEXT3);
+        ux_text(x, "Events (one a line)", UX_MEDIUM, th->text_sm, UX_TEXT2);
+        ch |= events(x, f);
+        ux_group_end(x);
+    }
+    if (ux_group_begin(x, "Hitboxes", &g[1])) {
+        if (!f->nhits) ux_text(x, "None: the Hitboxes tool (H), drag on the frame", UX_REGULAR, th->text_sm, UX_TEXT3);
+        for (int j = 0; j < f->nhits; j++) {
+            ux_push_idi(x, j);
+            ui2d_rect r = ux_row(x, 0);
+            ui2d_rect sw = ux_cut(&r, 0, 12, 8);
+            ui2d_rect_fill(ux_ui2d(x), (ui2d_rect){ sw.x, sw.y + (sw.h - 12) / 2, 12, 12 }, 2, HITC[j]);
+            ui2d_rect xb = ux_cut(&r, 1, r.h, 0);
+            char t[64];
+            snprintf(t, sizeof t, "%d: %d, %d - %d, %d", j + 1, f->hits[j][0], f->hits[j][1], f->hits[j][2], f->hits[j][3]);
+            ux_text_in(x, r, t, UX_MONO, th->text_sm, th->c[UX_TEXT], -1);
+            if (ux_icon_button(x, xb, "del", UX_ICON_X, UX_TEXT3)) {
+                memmove(f->hits[j], f->hits[j + 1], (f->nhits - j - 1) * sizeof f->hits[0]);
+                f->nhits--;
+                ch = true;
+            }
+            ux_pop_id(x);
+        }
+        ux_group_end(x);
+    }
+    if (ch) {
+        if (d->nundo == 0 || strcmp(d->undo[d->nundo - 1], before)) {
+            if (d->nundo == UNDO) { free(d->undo[0]); memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+            d->undo[d->nundo++] = before;
+            before = NULL;
+        }
+    }
+    free(before);
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    adoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    double now = ed_now();
+    if (d->playing) step(d, now - d->last);
+    d->last = now;
+    if (strcmp(d->sheet, d->tex_of)) {    // the sheet's picture (again when it changes)
+        if (d->tex) ed_image_free(d->tex);
+        d->tex = 0; d->tw = d->th = 0;
+        snprintf(d->tex_of, sizeof d->tex_of, "%s", d->sheet);
+        if (d->sheet[0]) {
+            char f[1400];
+            snprintf(f, sizeof f, "%s%s", d->dir, d->sheet);
+            if (ed_file_time(f) <= 0 && !strcmp(d->sheet, "slime.png")) {   // (the template's sheet: this plugin's, CC0)
+                char from[1400];
+                snprintf(from, sizeof from, "%s/slime.png", ed_plugin_dir());
+                if (ed_copy_file(from, f)) ed_log("slime.png (this plugin's, CC0) copied beside the .anim");
+            }
+            d->tex = ed_image_load(f, &d->tw, &d->th);
+            d->fitted = true;
+        }
+    }
+    if (!ux_wants_keyboard(x)) {
+        if (ux_key(x, 'z', true)) undo_redo(d, false);
+        if (ux_key(x, 'y', true)) undo_redo(d, true);
+        if (ux_key(x, ' ', false)) d->playing = !d->playing;
+        if (ux_key(x, 'f', false)) d->tool = 0;
+        if (ux_key(x, 'h', false)) d->tool = 1;
+    }
+    bool narrow = area.w < 900;
+    ui2d_rect lft = { 0 }, rgt, mid;
+    if (narrow) { mid = ux_cut(&area, 2, 320, 8); rgt = area; }
+    else { lft = ux_cut(&area, 0, 200, 8); rgt = ux_cut(&area, 1, 300, 8); mid = area; }
+    // the middle: the tools, the sheet
+    ui2d_rect bar = ux_cut(&mid, 2, th->row, 6);
+    static const char *const tools[] = { "Frames (F)", "Hitboxes (H)" };
+    ux_segmented(x, ux_cut(&bar, 0, ux_segmented_w(x, tools, 2), 8), "tool", tools, 2, &d->tool);
+    ui2d_rect fit = ux_cut(&bar, 1, ux_button_w(x, NULL, "Fit"), 0);
+    if (ux_button_in(x, fit, "fit", NULL, "Fit", UX_TEXT, false, true)) d->fitted = true;
+    ux_text_in(x, ux_cut(&bar, 0, ux_text_w(x, UX_REGULAR, th->text_sm, "Sheet") + 6, 0), "Sheet", UX_REGULAR, th->text_sm, th->c[UX_TEXT2], -1);
+    ux_input(x, "sheet", (ui2d_rect){ bar.x, bar.y, bar.w - 6, bar.h }, d->sheet, sizeof d->sheet, "a picture beside it: slime.png");
+    if (!d->tex) {
+        ui2d_rect w = ux_cut(&mid, 3, th->row, 4);
+        ux_text_in(x, w, d->sheet[0] ? "can't read that picture (it's looked for beside the .anim)" : "Sheet: name a picture beside the .anim",
+                   UX_REGULAR, th->text_sm, th->c[UX_WARNING], -1);
+    }
+    sheet_input(x, d, mid);
+    paint_sheet(x, mid, d);
+    // the sides
+    if (!narrow) {
+        ux_column_begin(x, lft);
+        ux_scroll_begin(x, "left", lft);
+        left(x, d);
+        ux_scroll_end(x);
+        ux_column_end(x);
+    }
+    ux_column_begin(x, rgt);
+    ux_scroll_begin(x, "right", rgt);
+    if (narrow) left(x, d);
+    right(x, d);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    char *now_t = encode(d);
+    bool dirty = strcmp(now_t, d->saved) != 0;
+    free(now_t);
+    return dirty;
+}

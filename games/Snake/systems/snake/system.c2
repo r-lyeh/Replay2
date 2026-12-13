@@ -1,0 +1,110 @@
+// snake: a cell a step (sooner as it grows); the arrows (actions: config/actions.json5) turn it, never back on
+// itself. An apple eaten: longer, a new apple, and rp_emit("ate"); a wall or itself: rp_emit("died"). The body is
+// a flat list of cells in /data/state's snake.body ([x0, y0, x1, y1...], the head first) and nodes to see it,
+// /objects/snake/s<i> (a rect each). Space (again) after dying: a new game.
+#import "replay"
+
+static double rnd(rp_node *s) {           // (Park-Miller on the world's seed: replays the same)
+    long long v = rp_int(s, "snake.seed") * 16807 % 2147483647;
+    rp_set_int(s, "snake.seed", v);
+    return (double)v / 2147483647;
+}
+static int cell(rp_node *s, int i) { return (int)rp_int(s, f"snake.body[{i}]".data()); }
+
+static void place_apple(rp_node *s, rp_node *r) {   // somewhere the snake isn't
+    int cols = (int)rp_int(r, "board.cols"), rows = (int)rp_int(r, "board.rows"), n = rp_count(s, "snake.body") / 2;
+    for (int tries = 0; tries < 1000; tries++) {
+        int x = (int)(rnd(s) * cols), y = (int)(rnd(s) * rows);
+        bool on = false;
+        for (int i = 0; i < n && !on; i++) on = cell(s, i * 2) == x && cell(s, i * 2 + 1) == y;
+        if (!on) { rp_set_int(s, "apple.x", x); rp_set_int(s, "apple.y", y); return; }
+    }
+}
+
+static void show(rp_world *w, rp_node *s, rp_node *r) {   // the nodes: a rect a cell, the apple where it is
+    int n = rp_count(s, "snake.body") / 2, size = (int)rp_int(r, "board.cell");
+    double ox = -256, oy = -176;
+    for (int i = 0; i < n; i++) {
+        rp_node *seg = rp_node_at(w, f"/objects/snake/s{i}".data());
+        if (!seg) seg = rp_spawn(w, f"/objects/snake/s{i}".data(), f"{{ rect: {{ w: {size - 2}, h: {size - 2}, fill: true }} }}".data());
+        rp_set_num(seg, "transform.x", ox + (cell(s, i * 2) + 0.5) * size);
+        rp_set_num(seg, "transform.y", oy + (cell(s, i * 2 + 1) + 0.5) * size);
+        int g = i == 0 ? 255 : 200 - (i * 3 > 90 ? 90 : i * 3);
+        rp_set_int(seg, "color[0]", 60); rp_set_int(seg, "color[1]", g); rp_set_int(seg, "color[2]", 90); rp_set_int(seg, "color[3]", 255);
+    }
+    for (int i = n; ; i++) {              // (shorter than before: a new game)
+        if (!rp_node_at(w, f"/objects/snake/s{i}".data())) break;
+        rp_remove(w, f"/objects/snake/s{i}".data());
+    }
+    rp_node *a = rp_node_at(w, "/objects/apple");
+    if (a) {
+        rp_set_num(a, "transform.x", ox + (rp_int(s, "apple.x") + 0.5) * size);
+        rp_set_num(a, "transform.y", oy + (rp_int(s, "apple.y") + 0.5) * size);
+    }
+}
+
+static void start(rp_world *w, rp_node *s, rp_node *r) {
+    int len = (int)rp_int(r, "board.start"), y = (int)rp_int(r, "board.rows") / 2, x = (int)rp_int(r, "board.cols") / 2;
+    string body = f"[";
+    for (int i = 0; i < len; i++) { if (i) body += ", "; body += f"{x - i}, {y}"; }
+    body += "]";
+    rp_set_json(s, "snake.body", body.data());
+    body.free();
+    rp_set_json(s, "snake.dir", "[1, 0]"); rp_set_json(s, "snake.next", "[1, 0]");
+    rp_set_int(s, "snake.score", 0); rp_set_int(s, "snake.grow", 0); rp_set_num(s, "snake.t", 0);
+    rp_set_num(s, "snake.step", rp_num(r, "board.step"));
+    rp_set_bool(s, "snake.alive", true); rp_set_bool(s, "snake.over", false);
+    place_apple(s, r);
+    show(w, s, r);
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *r = rp_node_at(w, "/data/rules");
+    if (!s || !r) return;
+    if (!rp_bool(s, "snake.alive")) {
+        double wait = rp_num(s, "snake.wait") + dt;
+        rp_set_num(s, "snake.wait", wait);
+        if (!rp_bool(s, "snake.over") || (wait > 0.5 && rp_pressed(w, "again", 0))) start(w, s, r);
+        return;
+    }
+    int dx = (int)rp_int(s, "snake.dir[0]"), dy = (int)rp_int(s, "snake.dir[1]");
+    const char *turns[4] = { "up", "down", "left", "right" };
+    int tx[4] = { 0, 0, -1, 1 }, ty[4] = { -1, 1, 0, 0 };
+    for (int i = 0; i < 4; i++)
+        if (rp_pressed(w, turns[i], 0) && !(tx[i] == -dx && ty[i] == -dy)) {   // (not back on itself)
+            rp_set_int(s, "snake.next[0]", tx[i]); rp_set_int(s, "snake.next[1]", ty[i]);
+        }
+    double t = rp_num(s, "snake.t") + dt, step = rp_num(s, "snake.step");
+    if (t < step) { rp_set_num(s, "snake.t", t); return; }
+    rp_set_num(s, "snake.t", t - step);
+    dx = (int)rp_int(s, "snake.next[0]"); dy = (int)rp_int(s, "snake.next[1]");
+    rp_set_int(s, "snake.dir[0]", dx); rp_set_int(s, "snake.dir[1]", dy);
+    int n = rp_count(s, "snake.body") / 2, hx = cell(s, 0) + dx, hy = cell(s, 1) + dy;
+    int grow = (int)rp_int(s, "snake.grow");
+    bool eats = hx == rp_int(s, "apple.x") && hy == rp_int(s, "apple.y");
+    bool dead = hx < 0 || hy < 0 || hx >= rp_int(r, "board.cols") || hy >= rp_int(r, "board.rows");
+    for (int i = 0; i < n - (grow || eats ? 0 : 1) && !dead; i++) dead = cell(s, i * 2) == hx && cell(s, i * 2 + 1) == hy;
+    if (dead) {
+        rp_set_bool(s, "snake.alive", false); rp_set_bool(s, "snake.over", true); rp_set_num(s, "snake.wait", 0);
+        long long sc = rp_int(s, "snake.score");
+        rp_emit(w, "died", f"{{ score: {sc} }}".data());
+        return;
+    }
+    if (eats) {
+        grow += 2;
+        rp_set_int(s, "snake.score", rp_int(s, "snake.score") + 1);
+        rp_set_num(s, "snake.step", fmax(rp_num(r, "board.fastest"), step - rp_num(r, "board.faster")));
+        long long sc = rp_int(s, "snake.score");
+        rp_emit(w, "ate", f"{{ score: {sc} }}".data());
+    }
+    string body = f"[{hx}, {hy}";            // the head, then the body (its tail dropped unless it grows)
+    int keep = grow > 0 ? n : n - 1;
+    for (int i = 0; i < keep; i++) body += f", {cell(s, i * 2)}, {cell(s, i * 2 + 1)}";
+    body += "]";
+    rp_set_json(s, "snake.body", body.data());
+    body.free();
+    if (grow > 0) grow--;
+    rp_set_int(s, "snake.grow", grow);
+    if (eats) place_apple(s, r);
+    show(w, s, r);
+}

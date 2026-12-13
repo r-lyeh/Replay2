@@ -1,0 +1,126 @@
+// models: the model viewer in the Asset panel (Replay's, and replay's own `replay ship.glb`): a 3D model (.obj,
+// .glb, .gltf, .fbx) lit, with its picture, turning slowly; an animated one plays its first clip as it opens.
+// Drag: turn it round (the spin stops); the wheel: nearer, farther; double-click: as it was. A clip from the list,
+// Play / Pause, its speed, the time (drag it: paused there); Edges (wireframe), Bones (its skeleton, over it).
+// It's drawn by the editor (ed_model: editor/engine/draw3d, the game's renderer), shown again when its file changes.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct model {
+    char path[1024];
+    float yaw, pitch, zoom;
+    bool spin, wire, bones, playing, dragging;
+    int clip;
+    float t, speed;                       // seconds into the clip; how fast (1: as made)
+    double last, mtime;
+    unsigned long long tex;               // its picture, ui2d's (the editor's target: ed_model_image)
+} model;
+
+const char *files(void) { return "obj glb gltf fbx"; }
+
+static void reset(model *d) { d->yaw = 30; d->pitch = 15; d->zoom = 1; d->spin = true; }
+
+void *open(const char *path) {
+    model *d = calloc(1, sizeof *d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    reset(d);
+    d->playing = true;                    // (an animated one plays as it opens)
+    d->speed = 1;
+    d->last = ed_now();
+    d->mtime = ed_file_time(path);
+    return d;
+}
+
+void close(void *p) { free(p); }
+
+// its tab, on our widgets (editor/ux): what it is, its options and clips over it, the model
+static void paint(ux *x, ui2d_rect r, model *d) {
+    ui2d_ctx *u = ux_ui2d(x);
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_rect_fill(u, r, th->radius, (ui2d_color){ 30, 32, 40, 255 });
+    if (!d->tex) {
+        ux_text_in(x, (ui2d_rect){ r.x + 12, r.y + 8, r.w - 24, th->row }, "can't read this model (the Log says why)", UX_REGULAR, th->text, th->c[UX_TEXT2], -1);
+        return;
+    }
+    ui2d_image(u, d->tex, r, (ui2d_rect){ 0, 0, 1, 1 }, (ui2d_color){ 255, 255, 255, 255 });
+    if (d->bones) {                       // its skeleton, from the joints the editor placed on the picture
+        float xy[512];
+        int parent[256], n = ed_model_joints(xy, parent, 256);
+        for (int j = 0; j < n; j++) {
+            ui2d_vec2 a = { r.x + xy[j * 2] * r.w, r.y + xy[j * 2 + 1] * r.h };
+            if (parent[j] >= 0 && parent[j] < n) {
+                ui2d_vec2 b = { r.x + xy[parent[j] * 2] * r.w, r.y + xy[parent[j] * 2 + 1] * r.h };
+                ui2d_line(u, a, b, 2, (ui2d_color){ 60, 230, 255, 255 });
+            }
+            ui2d_circle_fill(u, a, 2.5f, (ui2d_color){ 255, 255, 255, 255 });
+        }
+    }
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    model *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    double now = ed_now(), dt = now - d->last;
+    d->last = now;
+    if (dt > 0.25) dt = 0.25;
+    int nclips = ed_model_clips(d->path);
+    if (d->clip >= nclips) d->clip = 0;
+    double len = nclips ? ed_model_length(d->path, d->clip) : 0;
+    if (d->playing && nclips) { d->t += (float)(dt * d->speed); if (len > 0 && d->t > len) d->t = (float)fmod(d->t, len); }
+    if (d->spin && !d->dragging) d->yaw += (float)(dt * 20);
+    double mt = ed_file_time(d->path);
+    if (mt != d->mtime) { d->mtime = mt; ed_log("model changed: shown again"); }
+    const char *about = ed_model_about(d->path);
+    ux_text_in(x, ux_cut(&area, 2, th->row - 4, 4), *about ? about : "not a model it can read", UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    ui2d_rect b = ux_cut(&bar, 0, ux_check_w(x, "Spin"), 10);
+    ux_check(x, b, "spin", "Spin", &d->spin);
+    b = ux_cut(&bar, 0, ux_check_w(x, "Edges"), 10);
+    ux_check(x, b, "edges", "Edges", &d->wire);
+    b = ux_cut(&bar, 0, ux_check_w(x, "Bones"), 10);
+    ux_check(x, b, "bones", "Bones", &d->bones);
+    b = ux_cut(&bar, 0, ux_button_w(x, NULL, "Reset"), 6);
+    if (ux_button_in(x, b, "reset", NULL, "Reset", UX_TEXT, false, true)) reset(d);
+    if (nclips) {                         // its clips: one from the list, Play / Pause, its speed; the time (dragged: paused there)
+        ui2d_rect cr = ux_cut(&area, 2, th->row, 6);
+        const char *names[256];
+        int n = nclips < 256 ? nclips : 256;
+        for (int i = 0; i < n; i++) names[i] = ed_model_clip(d->path, i);
+        int c = d->clip;
+        if (ux_enum_in(x, ux_cut(&cr, 0, 150, 6), "clip", names, n, &c) && c != d->clip) { d->clip = c; d->t = 0; d->playing = true; }
+        const char *pl = d->playing ? "Pause" : "Play", *pi = d->playing ? UX_ICON_PAUSE : UX_ICON_PLAY;
+        if (ux_button_in(x, ux_cut(&cr, 0, ux_button_w(x, pi, pl), 10), "play", pi, pl, UX_TEXT, false, true)) d->playing = !d->playing;
+        char sp[32];
+        snprintf(sp, sizeof sp, "speed %.2f", d->speed);
+        ux_text_in(x, ux_cut(&cr, 0, 76, 6), sp, UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+        ux_slider(x, "speed", ux_cut(&cr, 0, 90, 6), &d->speed, 0.1f, 2);
+        ui2d_rect tr = ux_cut(&area, 2, th->row, 6);
+        char at[64];
+        snprintf(at, sizeof at, "%.2f / %.2f s", d->t, len);
+        ux_text_in(x, ux_cut(&tr, 0, 110, 6), at, UX_MONO, th->text_sm, th->c[UX_TEXT3], -1);
+        float t = d->t;
+        if (ux_slider(x, "time", tr, &t, 0, len > 0 ? (float)len : 1) && t != d->t) { d->t = t; d->playing = false; }
+    }
+    // the model: drawn by the editor at twice its points (sharp on any screen); a drag turns it, the wheel zooms,
+    // a double click puts it back
+    if (area.w > 8 && area.h > 8)
+        d->tex = ed_model_image(d->path, (int)(area.w * 2), (int)(area.h * 2), d->yaw, d->pitch, d->zoom, nclips ? d->clip : -1, d->t, d->wire ? 1 : 0);
+    paint(x, area, d);
+    ux_canvas_io io = ux_canvas(x, area, "model");
+    if (io.wheel != 0) {
+        d->zoom *= io.wheel > 0 ? 0.88f : 1 / 0.88f;
+        if (d->zoom < 0.15f) d->zoom = 0.15f;
+        if (d->zoom > 8) d->zoom = 8;
+    }
+    d->dragging = io.down && io.button == 0;
+    if (io.pressed && io.button == 0) d->spin = false;
+    if (d->dragging) {
+        d->yaw -= io.delta.x * 0.5f;
+        d->pitch += io.delta.y * 0.4f;
+        if (d->pitch > 85) d->pitch = 85;
+        if (d->pitch < -85) d->pitch = -85;
+    }
+    if (io.double_clicked) reset(d);
+    return false;                         // (a viewer: nothing to save)
+}

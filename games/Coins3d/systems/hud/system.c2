@@ -1,0 +1,19 @@
+// hud: coins and lives at the top, the banner when it's over
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state");
+    rp_node *ns[64];
+    int total = rp_select(w, "/objects/view/coins/*", ns, 64);
+    char line[64];
+    snprintf(line, sizeof line, "coins %lld/%d", rp_int(st, "state.score"), total);
+    rp_set_str(rp_node_at(w, "/objects/hud/score"), "text[0]", line);
+    snprintf(line, sizeof line, "lives %lld", rp_int(st, "state.lives"));
+    rp_set_str(rp_node_at(w, "/objects/hud/lives"), "text[0]", line);
+    rp_node *b = rp_node_at(w, "/objects/hud/banner");
+    if (!rp_bool(st, "state.over")) { rp_set_bool(b, "hidden", true); return; }
+    const char *s = rp_bool(st, "state.won") ? "you win!" : "game over";
+    rp_set_str(b, "text[0]", s);
+    rp_set_num(b, "transform.x", -(double)strlen(s) * 8 * 3 / 2);
+    rp_unset(b, "hidden");
+}
