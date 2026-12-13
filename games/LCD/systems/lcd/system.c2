@@ -1,0 +1,44 @@
+// lcd: which segments are lit, from the game's state. Every segment is a node of /objects/lcd drawing its frame
+// of the LCD's "on" picture where it belongs (image { value: "/assets/lcd.atlas", frame: <its name>, at: "sheet" });
+// here each one is shown or hidden. Stopped (the authored world), none is hidden: every segment shows, as on a
+// real one's test.
+#import "replay"
+
+static const char *DIGITS[10] = { "abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg" };
+
+static char lit[64][16];
+static int nlit;
+static void light(const char *name) { if (nlit < 64) { strncpy(lit[nlit], name, 15); lit[nlit][15] = 0; nlit++; } }
+static bool is_lit(const char *name) { for (int i = 0; i < nlit; i++) if (!strcmp(lit[i], name)) return true; return false; }
+
+void tick(rp_world *w, double dt) {
+    rp_node *g = rp_node_at(w, "/data/game");
+    if (!g || !rp_has(g, "state")) return;
+    nlit = 0;
+    light(f"man{rp_int(g, \"state.man\")}".data());
+    for (int i = 0, n = rp_count(g, "state.boxes"); i < n; i++)
+        light(f"box{rp_int(g, f\"state.boxes[{i}].c\".data())}{rp_int(g, f\"state.boxes[{i}].r\".data())}".data());
+    long long splat = rp_int(g, "state.splat"), misses = rp_int(g, "state.misses");
+    if (splat > 0) light(f"splat{splat}".data());
+    for (long long i = 1; i <= misses; i++) light(f"miss{i}".data());
+    if (misses > 0) light("misslabel");
+    bool over = rp_bool(g, "state.over");
+    if (over && rp_int(g, "state.beats") % 2 == 0) light("over");
+    if (over) {                                    // (over: it blinks, a beat on, a beat off)
+        double blink = rp_num(g, "state.blink") + dt;
+        if (blink >= 0.5) { blink = 0; rp_set_int(g, "state.beats", rp_int(g, "state.beats") + 1); }
+        rp_set_num(g, "state.blink", blink);
+    }
+    long long score = rp_int(g, "state.score");
+    char s[8];
+    snprintf(s, sizeof s, "%4lld", score > 9999 ? 9999 : score);
+    for (int i = 0; i < 4; i++)
+        if (s[i] != ' ')
+            for (const char *seg = DIGITS[s[i] - '0']; *seg; seg++) light(f"d{i + 1}{*seg}".data());
+    rp_node *seg[128];
+    int n = rp_select(w, "/objects/lcd/*", seg, 128);
+    for (int i = 0; i < n; i++) {
+        bool hide = !is_lit(rp_name(seg[i]));
+        if (hide != rp_has(seg[i], "hidden")) { if (hide) rp_set_bool(seg[i], "hidden", true); else rp_unset(seg[i], "hidden"); }
+    }
+}

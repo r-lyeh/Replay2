@@ -1,0 +1,8 @@
+// sounds: her steps and punches, heard from her clips (assets/kgirl/kgirls01.fbx@events.json5): on_event gets each as her
+// animator goes past it
+#import "replay"
+
+void on_event(rp_world *w, const char *name, const char *data) {
+    if (!strcmp(name, "step")) rp_sound_ex(w, "step", 0.5, 0, strstr(data, "left") ? 1 : 0.92);
+    if (!strcmp(name, "swing")) rp_sound(w, "swing", 0.5);
+}

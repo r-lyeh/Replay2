@@ -1,0 +1,42 @@
+// hud: the prompt near the fairy, what's carried, the dialog box (her line, typed out, wrapped; the answers to choose
+// from) and her emote
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *rl = rp_node_at(w, "/data/rules");
+    if (!st || !rl) return;
+    const char *file = rp_str(rl, "room.dialog");
+    bool on = rp_bool(st, "talk.on");
+    rp_set_str(rp_node_at(w, "/objects/hud/prompt"), "text.value", rp_bool(st, "talk.near") && !on ? "SPACE / A: talk" : "");
+    char buf[2048];
+    const char *carry = rp_str(st, "walk.carrying");
+    snprintf(buf, sizeof buf, "carrying: %s", carry);
+    rp_set_str(rp_node_at(w, "/objects/hud/carry"), "text.value", rp_bool(st, "walk.carrying") ? buf : "");
+    rp_set_bool(rp_node_at(w, "/objects/hud/box"), "hidden.on", !on);
+    const char *emote = rp_str(st, "talk.emote"), *face = "";
+    if (on && *emote) {
+        face = !strcmp(emote, "grin") ? "^o^" : !strcmp(emote, "fear") ? "!!" : !strcmp(emote, "angry") ? "#!" : !strcmp(emote, "sad") ? ";_;" : !strcmp(emote, "love") ? "<3" : emote;
+    }
+    rp_set_str(rp_node_at(w, "/objects/fairy/emote"), "text.value", face);
+    if (!on) return;
+    const char *said = !strcmp(rp_str(st, "talk.at"), "?") ? "Anything else?" : rp_dialog_text(file, st, "talk");
+    char lines[3][64] = { "", "", "" };            // (wrapped at 30 letters: the left part of the box)
+    int li = 0, len = 0;
+    for (const char *p = said; *p && li < 3; ) {
+        const char *e = p; while (*e && *e != ' ') e++;
+        while (*e == ' ') e++;
+        int wl = (int)(e - p);
+        if (len + wl > 30 && len > 0) { li++; len = 0; if (li >= 3) break; }
+        if (len + wl < 63) { memcpy(lines[li] + len, p, wl); len += wl; lines[li][len] = 0; }
+        p = e;
+    }
+    for (int i = 0; i < 3; i++) { snprintf(buf, sizeof buf, "/objects/hud/box/line%d", i + 1); rp_set_str(rp_node_at(w, buf), "text.value", lines[i]); }
+    int nc = rp_dialog_choices(file, st, "talk"), pick = rp_int(st, "talk.pick");
+    bool typing = rp_dialog_typing(file, st, "talk");
+    for (int i = 0; i < 4; i++) {
+        char t[64] = "";
+        if (nc > i && !typing) snprintf(t, sizeof t, "%s%.26s", i + 1 == pick ? "> " : "  ", rp_dialog_choice(file, st, "talk", i));
+        snprintf(buf, sizeof buf, "/objects/hud/box/choice%d", i + 1);
+        rp_set_str(rp_node_at(w, buf), "text.value", t);
+    }
+}

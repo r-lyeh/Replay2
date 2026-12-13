@@ -1,0 +1,402 @@
+// landscape: the landscape editor, .landscape files (Replay's plugins/landscape). A height field over an area, as UE5's:
+// its base made by rules (the generator: hills or flat; a seed, a height, the hills' size, detail, ridges, a sea
+// level), then the brushes on top: Sculpt (Shift lowers), Smooth, Flatten (to the height where the stroke began),
+// Erase (back to the generator's). The middle shows it in 3D, coloured as a game draws it (low to high ground, rock
+// where steep, snow up high): the left button paints with the brush (a ring on the ground shows where), the right
+// one drags round it, the middle one pans, the wheel zooms, a double click puts the view back. A stroke is one undo
+// step (Ctrl+Z / Ctrl+Y). The bar: start from Flat, Hills, Peaks or Dunes, the grid, the points the brushes moved
+// (Clear the edits). The side: the brush, the area (size, cells), the generator, the colours. Changing the
+// generator keeps the brushes' work on top of it; another grid size stretches it over the new one.
+// The height field: editor/engine/landscape.h (Replay's runtime/landscape.lua, the same numbers).
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+enum { UNDO = 32 };
+
+typedef struct ldoc {
+    char path[1024], dir[1024];
+    land_settings s;
+    land *L;
+    char *saved, *undo[UNDO], *redo[UNDO];
+    int nundo, nredo;
+    int tool;                             // (LAND_SCULPT...)
+    float radius, strength;
+    float cam[6];                         // yaw, pitch, distance, the point looked at
+    unsigned char *px;                    // the 3D picture
+    int pw, ph;
+    unsigned long long tex;
+    bool redraw;
+    bool painting, lower;
+    double last_x, last_z, target;
+    bool hover;
+    double hx, hy, hz;
+    double built_ms, dab_ms;
+    char *held;                           // (a field dragged: the settings before it, one undo step when let go)
+    bool open_brush, open_area, open_gen, open_col;
+    int ver, checked;                     // (changes counted: dirty worked out again when they move)
+    bool dirty;
+} ldoc;
+
+const char *files(void) { return "landscape"; }
+const char *title(void) { return "Landscape editor"; }      // (its name in menus, as Replay's P.title)
+const char *category(void) { return "Levels"; }   // (the Plugins menu: Levels >)
+
+static void view_reset(ldoc *d) {
+    double top;
+    land_info(d->L, NULL, NULL, &top, NULL);
+    d->cam[0] = 0.7f; d->cam[1] = 0.55f;
+    d->cam[2] = (float)(fmax(d->s.w, d->s.d) * 1.05);
+    d->cam[3] = 0; d->cam[4] = (float)(top * 0.3); d->cam[5] = 0;
+    d->redraw = true;
+}
+
+static char *text_of(ldoc *d) { return land_write(&d->s, d->L); }
+
+static void push_undo(ldoc *d, char *t) {   // (t: owned)
+    if (d->nundo == UNDO) { free(d->undo[0]); memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+    d->undo[d->nundo++] = t;
+    for (int i = 0; i < d->nredo; i++) free(d->redo[i]);
+    d->nredo = 0;
+}
+static void snapshot(ldoc *d) { push_undo(d, text_of(d)); d->ver++; }
+
+static void load_text(ldoc *d, const char *t) {
+    char err[200];
+    if (!land_parse(&d->s, d->L, t, err, sizeof err)) ed_log(err);
+    d->redraw = true;
+}
+
+static void undo_redo(ldoc *d, bool redo) {
+    char **from = redo ? d->redo : d->undo, **to = redo ? d->undo : d->redo;
+    int *nf = redo ? &d->nredo : &d->nundo, *nt = redo ? &d->nundo : &d->nredo;
+    if (!*nf) return;
+    if (*nt < UNDO) to[(*nt)++] = text_of(d);
+    char *t = from[--*nf];
+    load_text(d, t);
+    free(t);
+    d->ver++;
+}
+
+static void rebuild(ldoc *d) {            // (the settings changed: built again, the edits kept)
+    land_check(&d->s);
+    double t0 = ed_now();
+    land_build(d->L, &d->s);
+    d->built_ms = (ed_now() - t0) * 1000;
+    d->redraw = true;
+}
+
+void *open(const char *path) {
+    ldoc *d = calloc(1, sizeof *d);
+    d->L = land_new();
+    strncpy(d->path, path, sizeof d->path - 1);
+    strcpy(d->dir, d->path);
+    char *sl = strrchr(d->dir, '/'), *bs = strrchr(d->dir, '\\');
+    if (bs > sl) sl = bs;
+    if (sl) sl[1] = 0; else d->dir[0] = 0;
+    int len = 0;
+    char *text = ed_read_file(path, &len);
+    char err[200];
+    double t0 = ed_now();
+    if (!text || !land_parse(&d->s, d->L, text, err, sizeof err)) {
+        char m[400];
+        snprintf(m, sizeof m, "%s: %s (a flat landscape instead)", path, text ? err : "can't read");
+        ed_log(m);
+        land_defaults(&d->s);
+        d->s.kind = LAND_FLAT;
+        land_build(d->L, &d->s);
+    }
+    d->built_ms = (ed_now() - t0) * 1000;
+    if (text) ed_free(text);
+    d->saved = text_of(d);
+    d->tool = LAND_SCULPT; d->radius = 6; d->strength = 0.5f;
+    d->open_brush = d->open_area = d->open_gen = d->open_col = true;
+    view_reset(d);
+    return d;
+}
+
+void close(void *p) {
+    ldoc *d = p;
+    land_free(d->L);
+    if (d->tex) ed_image_free(d->tex);
+    free(d->px);
+    free(d->saved);
+    if (d->held) free(d->held);
+    for (int i = 0; i < d->nundo; i++) free(d->undo[i]);
+    for (int i = 0; i < d->nredo; i++) free(d->redo[i]);
+    free(d);
+}
+
+bool save(void *p, const char *path) {
+    ldoc *d = p;
+    char *t = text_of(d);
+    bool ok = ed_write_file(path, t, (int)strlen(t));
+    if (ok) { free(d->saved); d->saved = t; d->ver++; } else free(t);
+    return ok;
+}
+
+// ---- start from: Replay's samples ----------------------------------------------------------------------------------
+
+static void sample(ldoc *d, int which) {
+    snapshot(d);
+    land_settings *s = &d->s;
+    land_defaults(s);
+    if (which == 0) { s->kind = LAND_FLAT; s->low[0] = 96; s->low[1] = 140; s->low[2] = 70; s->high[0] = 130; s->high[1] = 150; s->high[2] = 90; }
+    if (which == 1) {                     // hills: rolling grass, rock on the steep sides
+        s->w = s->d = 64; s->cells = 96; s->seed = 4; s->height = 9; s->scale = 26; s->octaves = 5; s->ridges = 0.15; s->sea = 0.1;
+        unsigned char lo[3] = { 92, 138, 66 }, hi[3] = { 138, 152, 88 }, ro[3] = { 122, 114, 104 };
+        memcpy(s->low, lo, 3); memcpy(s->high, hi, 3); memcpy(s->rock, ro, 3); s->rock_slope = 0.5; s->snow_at = 1;
+    }
+    if (which == 2) {                     // peaks: sharp ridges, snow on top
+        s->w = s->d = 128; s->cells = 128; s->seed = 9; s->height = 34; s->scale = 60; s->octaves = 6; s->ridges = 0.75; s->sea = 0.2;
+        unsigned char lo[3] = { 84, 120, 62 }, hi[3] = { 120, 126, 96 }, ro[3] = { 110, 104, 98 }, sn[3] = { 244, 246, 250 };
+        memcpy(s->low, lo, 3); memcpy(s->high, hi, 3); memcpy(s->rock, ro, 3); memcpy(s->snow, sn, 3); s->rock_slope = 0.4; s->snow_at = 0.72;
+    }
+    if (which == 3) {                     // dunes: low, smooth, sand
+        s->w = s->d = 96; s->cells = 96; s->seed = 21; s->height = 5; s->scale = 18; s->octaves = 2; s->ridges = 0.4; s->sea = 0;
+        unsigned char lo[3] = { 214, 184, 126 }, hi[3] = { 236, 210, 156 }, ro[3] = { 190, 150, 100 };
+        memcpy(s->low, lo, 3); memcpy(s->high, hi, 3); memcpy(s->rock, ro, 3); s->rock_slope = 0.8; s->snow_at = 1;
+    }
+    land_check(s);
+    land_build(d->L, s);
+    land_clear_edits(d->L, s);
+    view_reset(d);
+}
+
+// ---- the 3D view ---------------------------------------------------------------------------------------------------
+
+static void dab(ldoc *d, double x, double z) {
+    double t0 = ed_now();
+    double st = d->strength;
+    if (d->tool == LAND_SCULPT && d->lower) st = -st;
+    if (land_brush(d->L, &d->s, d->tool, x, z, d->radius, st, d->radius * 0.1, d->target)) { d->redraw = true; d->ver++; }
+    d->dab_ms = (ed_now() - t0) * 1000;
+}
+
+static void view(ux *x, ldoc *d, ui2d_rect r) {
+    ui2d_ctx *u = ux_ui2d(x);
+    const ux_theme *th = ux_get_theme(x);
+    int w = (int)r.w, h = (int)r.h;
+    if (w < 8 || h < 8) return;
+    ux_canvas_io io = ux_canvas(x, r, "land3d");
+    float mx = io.mouse.x - r.x, my = io.mouse.y - r.y;
+    if (io.double_clicked && io.button == 0) view_reset(d);
+    if (io.down && io.button == 1) {      // (right drag: round it)
+        d->cam[0] -= io.delta.x * 0.008f;
+        d->cam[1] += io.delta.y * 0.006f;
+        if (d->cam[1] < 0.05f) d->cam[1] = 0.05f;
+        if (d->cam[1] > 1.5f) d->cam[1] = 1.5f;
+        d->redraw = true;
+    }
+    if (io.down && io.button == 2) {      // (middle drag: the point looked at, across the ground)
+        float k = d->cam[2] * 0.0015f, sy = sinf(d->cam[0]), cy = cosf(d->cam[0]);
+        float rx = cy, rz = -sy, fx = -sy, fz = -cy;   // (right and forward along the ground)
+        d->cam[3] -= rx * io.delta.x * k - fx * io.delta.y * k;
+        d->cam[5] -= rz * io.delta.x * k - fz * io.delta.y * k;
+        d->redraw = true;
+    }
+    if (io.wheel != 0 && io.hovered) {
+        d->cam[2] *= powf(0.9f, io.wheel);
+        if (d->cam[2] < 1) d->cam[2] = 1;
+        d->redraw = true;
+    }
+    double g[3];
+    d->hover = io.hovered && land_ground_at(d->L, d->cam, w, h, mx, my, g);
+    if (d->hover) { d->hx = g[0]; d->hy = g[1]; d->hz = g[2]; }
+    if (io.pressed && io.button == 0 && !io.double_clicked && d->hover) {   // (a stroke: one undo step)
+        snapshot(d);
+        d->painting = true;
+        d->lower = (ux_mods(x) & 1) != 0;   // (Shift)
+        d->target = d->hy;
+        d->last_x = d->hx; d->last_z = d->hz;
+        dab(d, d->hx, d->hz);
+    } else if (d->painting && io.down && d->hover) {   // (a dab each fifth of the radius along)
+        double dx = d->hx - d->last_x, dz = d->hz - d->last_z, step = fmax(0.05, d->radius * 0.2);
+        if (dx * dx + dz * dz >= step * step) { d->last_x = d->hx; d->last_z = d->hz; dab(d, d->hx, d->hz); }
+    }
+    if (d->painting && !ux_mouse_down(x, 0)) d->painting = false;
+    if (w != d->pw || h != d->ph || !d->px) {
+        free(d->px);
+        d->px = malloc((size_t)w * h * 4);
+        d->pw = w; d->ph = h;
+        if (d->tex) { ed_image_free(d->tex); d->tex = 0; }
+        d->redraw = true;
+    }
+    if (d->redraw && d->px) {
+        land_render(d->L, d->px, w, h, d->cam);
+        d->tex = d->tex ? ed_image_update(d->tex, w, h, d->px) : ed_image_create(w, h, d->px);
+        d->redraw = false;
+    }
+    if (d->tex) ui2d_image(u, d->tex, r, (ui2d_rect){ 0, 0, 1, 1 }, (ui2d_color){ 255, 255, 255, 255 });
+    if (d->hover) {                       // (the brush: a ring on the ground)
+        ui2d_vec2 pts[49];
+        int n = 0;
+        for (int i = 0; i < 48; i++) {
+            double a = i * 6.2831853 / 48, p[3];
+            p[0] = d->hx + cos(a) * d->radius; p[2] = d->hz + sin(a) * d->radius;
+            p[1] = land_height_at(d->L, p[0], p[2]) + 0.05;
+            float sx, sy;
+            if (!land_project(d->cam, w, h, p, &sx, &sy)) { n = 0; break; }
+            pts[n++] = (ui2d_vec2){ r.x + sx, r.y + sy };
+        }
+        if (n > 2) ui2d_polyline(u, pts, n, true, 1.5f, (ui2d_color){ 255, 255, 255, 200 });
+    }
+    const char *tip = "LMB paint (Shift lowers)  RMB turn  MMB pan  wheel zoom  double-click: back";
+    ux_text_in(x, (ui2d_rect){ r.x + 8, r.y + r.h - 20, r.w - 16, 18 }, tip, UX_REGULAR, th->text_sm, (ui2d_color){ 255, 255, 255, 170 }, -1);
+}
+
+// ---- the side: the brush, the area, the generator, the colours ----------------------------------------------------
+
+static bool settings(ux *x, ldoc *d) {    // -> the settings changed
+    const ux_theme *th = ux_get_theme(x);
+    land_settings *s = &d->s;
+    bool ch = false, kind = false;
+    if (ux_group_begin(x, "Brush", &d->open_brush)) {
+        static const char *const tools[] = { "Sculpt", "Smooth", "Flatten", "Erase" };
+        static const char *const tips[] = { "up (Shift: down)", "evens out bumps", "to where the stroke began", "back to the generator's" };
+        int t = d->tool - 1;
+        ui2d_rect row = ux_row(x, th->row);
+        if (ux_segmented(x, row, "tool", tools, 4, &t)) d->tool = t + 1;
+        ux_text(x, tips[d->tool - 1], UX_REGULAR, th->text_sm, UX_TEXT3);
+        ux_prop_tip(x, "How far the brush reaches, in meters");
+        ux_prop_num(x, "Radius (m)", &d->radius, 0.5f, fmaxf(40, (float)fmax(s->w, s->d) / 3), 0.1f);
+        ux_prop_tip(x, "How much a dab does: 0 a touch, 1 all of it");
+        ux_prop_num(x, "Strength", &d->strength, 0.02f, 1, 0.01f);
+        int edited;                       // (the brushes' work: gone, the generator's alone)
+        land_info(d->L, NULL, NULL, NULL, &edited);
+        char cl[64];
+        snprintf(cl, sizeof cl, edited ? "Clear the edits (%d points)" : "Clear the edits", edited);
+        ui2d_rect b = ux_row(x, th->row);
+        b.w = fminf(b.w, ux_button_w(x, UX_ICON_ERASER, cl));
+        if (ux_button_in(x, b, "clear", UX_ICON_ERASER, cl, UX_TEXT, false, edited > 0)) { snapshot(d); land_clear_edits(d->L, &d->s); d->redraw = true; }
+        ux_group_end(x);
+    }
+    if (ux_group_begin(x, "Area", &d->open_area)) {
+        float w = (float)s->w, dd = (float)s->d;
+        ux_prop_tip(x, "The area across (x), in meters");
+        if (ux_prop_num(x, "Width (m)", &w, 4, 2048, 1)) { s->w = floorf(w + 0.5f); ch = true; }
+        ux_prop_tip(x, "The area deep (z), in meters");
+        if (ux_prop_num(x, "Depth (m)", &dd, 4, 2048, 1)) { s->d = floorf(dd + 0.5f); ch = true; }
+        ux_prop_tip(x, "Grid cells along the longer side (8..256): more, finer");
+        ch |= ux_prop_int_in(x, "Cells", &s->cells, 8, LAND_MAX_CELLS);
+        char t[80];
+        snprintf(t, sizeof t, "A point every %.2f m", fmax(s->w, s->d) / s->cells);
+        ux_text(x, t, UX_REGULAR, th->text_sm, UX_TEXT3);
+        ux_group_end(x);
+    }
+    if (ux_group_begin(x, "Generator", &d->open_gen)) {
+        static const char *const kinds[] = { "Flat", "Hills" };
+        int k = s->kind;
+        ui2d_rect row = ux_row(x, th->row);
+        if (ux_segmented(x, row, "kind", kinds, 2, &k)) { s->kind = k; ch = kind = true; }
+        if (s->kind == LAND_HILLS) {
+            if (ux_prop_tool(x, UX_ICON_DICES, "New seed")) { s->seed = (int)(ed_random() % 10000); ch = kind = true; }
+            ux_prop_tip(x, "The same seed, the same hills: another one, others");
+            ch |= ux_prop_int_in(x, "Seed", &s->seed, 0, 9999);
+            float v;
+            ux_prop_tip(x, "The generator's highest point, in meters");
+            v = (float)s->height; if (ux_prop_num(x, "Height (m)", &v, 0, 200, 0.1f)) { s->height = v; ch = true; }
+            ux_prop_tip(x, "How far apart the hills are, in meters");
+            v = (float)s->scale; if (ux_prop_num(x, "Hills' size (m)", &v, 1, 1000, 1)) { s->scale = v; ch = true; }
+            ux_prop_tip(x, "Smaller bumps on the hills: 1 smooth, 8 rough (octaves)");
+            ch |= ux_prop_int_in(x, "Detail", &s->octaves, 1, 8);
+            ux_prop_tip(x, "Sharp crests: 0 rounded, 1 knife-edged");
+            v = (float)s->ridges; if (ux_prop_num(x, "Ridges", &v, 0, 1, 0.01f)) { s->ridges = v; ch = true; }
+            ux_prop_tip(x, "Below this share of its height: flat (0: none)");
+            v = (float)s->sea; if (ux_prop_num(x, "Sea level", &v, 0, 0.95f, 0.01f)) { s->sea = v; ch = true; }
+        }
+        ux_group_end(x);
+    }
+    if (ux_group_begin(x, "Colours", &d->open_col)) {
+        unsigned char *cs[4] = { s->low, s->high, s->rock, s->snow };
+        static const char *const names[] = { "Low", "High", "Rock", "Snow" };
+        for (int i = 0; i < 4; i++) {
+            unsigned char c[4] = { cs[i][0], cs[i][1], cs[i][2], 255 };
+            ux_push_idi(x, i);
+            if (ux_prop_color(x, names[i], c)) { memcpy(cs[i], c, 3); ch = true; }
+            ux_pop_id(x);
+        }
+        float v;
+        ux_prop_tip(x, "From this steepness up: rock (0 flat, 1 a cliff)");
+        v = (float)s->rock_slope; if (ux_prop_num(x, "Rock from (steep)", &v, 0, 1, 0.01f)) { s->rock_slope = v; ch = true; }
+        ux_prop_tip(x, "Above this share of the highest point: snow (1: none)");
+        v = (float)s->snow_at; if (ux_prop_num(x, "Snow above", &v, 0, 1, 0.01f)) { s->snow_at = v; ch = true; }
+        ux_text(x, "(of the highest point; 1: no snow)", UX_REGULAR, th->text_sm, UX_TEXT3);
+        ux_group_end(x);
+    }
+    (void)kind;
+    return ch;
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    ldoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    if (!ux_wants_keyboard(x) && !d->painting) {
+        if (ux_key(x, 'z', true)) undo_redo(d, false);
+        if (ux_key(x, 'y', true)) undo_redo(d, true);
+    }
+    // the bar: start from Flat, Hills, Peaks, Dunes; back to the view; what it is; Clear the edits
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    ux_text_in(x, ux_cut(&bar, 0, 74, 4), "Start from", UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    static const char *const samples[] = { "Flat", "Hills", "Peaks", "Dunes" };
+    for (int i = 0; i < 4; i++) {
+        ui2d_rect b = ux_cut(&bar, 0, ux_button_w(x, NULL, samples[i]), 4);
+        ux_push_idi(x, i);
+        if (ux_button_in(x, b, "sample", NULL, samples[i], UX_TEXT, false, true)) sample(d, i);
+        ux_pop_id(x);
+    }
+    ux_cut(&bar, 0, 8, 0);
+    ui2d_rect b = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_ROTATE_CCW, "View"), 8);
+    if (ux_button_in(x, b, "view", UX_ICON_ROTATE_CCW, "View", UX_TEXT, false, true)) view_reset(d);
+    int nx, nz, edited;
+    double top;
+    land_info(d->L, &nx, &nz, &top, &edited);
+    char info[200];
+    snprintf(info, sizeof info, "%d x %d, highest %.1f m, %d points edited, built in %.0f ms%s", nx, nz, top, edited, d->built_ms,
+             d->dab_ms > 0 ? "" : "");
+    if (d->dab_ms > 0) { size_t l = strlen(info); snprintf(info + l, sizeof info - l, ", a dab %.1f ms", d->dab_ms); }
+    ux_text_in(x, bar, info, UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    // the view | the side
+    ui2d_rect side = area.w < 600 ? ux_cut(&area, 3, area.h * 0.45f, 6) : ux_cut(&area, 1, area.w < 800 ? 240 : 280, 8);   // (narrow: under the view)
+    view(x, d, area);
+    ux_column_begin(x, side);
+    ux_scroll_begin(x, "settings", side);
+    land_settings was = d->s;             // (cheap: the settings before; their text only when they change)
+    if (settings(x, d)) {
+        if (!d->held) d->held = land_write(&was, d->L);   // (one undo step for a drag: when let go; the land not rebuilt yet)
+        rebuild(d);
+        d->ver++;
+    }
+    ux_scroll_end(x);
+    ux_column_end(x);
+    if (d->held && !ux_mouse_down(x, 0)) { push_undo(d, d->held); d->held = NULL; }
+    if (d->ver != d->checked) {           // (dirty: the text against the saved one, when something changed)
+        d->checked = d->ver;
+        char *now = text_of(d);
+        d->dirty = strcmp(now, d->saved) != 0;
+        free(now);
+    }
+    bool dirty = d->dirty;
+    return dirty;
+}
+
+void doc_menu_ux(ux *x, void *p) {       // its items in the Plugins menu, its landscape in view (Replay's)
+    ldoc *d = p;
+    if (ux_menu_item_ex(x, "New seed", UX_ICON_DICES, NULL, d->s.kind == LAND_HILLS, false)) {
+        snapshot(d); d->s.seed = (int)(ed_random() % 10000); rebuild(d);
+    }
+    static const char *const tools[] = { "Sculpt", "Smooth", "Flatten", "Erase" };
+    for (int t = 0; t < 4; t++) if (ux_menu_check(x, tools[t], NULL, NULL, d->tool == t + 1, true)) d->tool = t + 1;
+    int edited;
+    land_info(d->L, NULL, NULL, NULL, &edited);
+    if (ux_menu_item_ex(x, "Clear the edits", UX_ICON_ERASER, NULL, edited > 0, false)) { snapshot(d); land_clear_edits(d->L, &d->s); d->redraw = true; }
+    if (ux_menu_sub_begin(x, "Start from")) {
+        static const char *const samples[] = { "Flat", "Hills", "Peaks", "Dunes" };
+        for (int i = 0; i < 4; i++) if (ux_menu_item(x, samples[i], NULL)) sample(d, i);
+        ux_menu_sub_end(x);
+    }
+    if (ux_menu_item(x, "The view back", UX_ICON_ROTATE_CCW)) view_reset(d);
+    if (ux_menu_item_ex(x, "Undo", UX_ICON_UNDO_2, "Ctrl Z", d->nundo > 0, false)) undo_redo(d, false);
+    if (ux_menu_item_ex(x, "Redo", UX_ICON_REDO_2, "Ctrl Y", d->nredo > 0, false)) undo_redo(d, true);
+}

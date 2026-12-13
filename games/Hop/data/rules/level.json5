@@ -1,0 +1,3 @@
+// the level: where the player starts (a cell of the map), the tiles that mean something (their index in
+// tiles.png: 16 a row), the player's size
+{ restart_after: 5, start: [2, 14], gem: 31, door: 41, player: { w: 12, h: 14 } }

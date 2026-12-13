@@ -1,0 +1,19 @@
+{
+  world: "asteroids",
+  ticks: 3600,
+  hash: "abd76674e879e16c",
+  inputs: [
+    [30, "w", true, 1],
+    [75, "w", false, 1],
+    [90, "space", true, 1],
+    [100, "d", true, 1],
+    [130, "d", false, 1],
+    [400, "space", false, 1],
+    [600, "a", true, 1],
+    [640, "a", false, 1],
+    [700, "w", true, 1],
+    [760, "w", false, 1],
+    [800, "space", true, 1],
+    [1500, "space", false, 1],
+  ],
+}

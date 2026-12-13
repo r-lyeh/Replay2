@@ -1,0 +1,10 @@
+// input: which keys each player holds (data, so it saves, rewinds and replays like everything else)
+#import "replay"
+
+void on_key(rp_world *w, const char *key, bool down, int player) {
+    rp_node *me = rp_node_at(w, f"/data/input/p{player}".data());
+    if (!me) return;                                       // (players 3, 4: watching)
+    if (strchr(key, '.')) {}   // ("." can't be in a field's name: not kept)
+    else if (down) rp_set_bool(me, f"held.{key}".data(), true);
+    else rp_unset(me, f"held.{key}".data());
+}

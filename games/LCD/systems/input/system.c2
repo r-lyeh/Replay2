@@ -1,0 +1,13 @@
+// input: the keys player 1 holds, and the ones pressed since the game last looked (taps: a press and its
+// release between two ticks still counts). Data, so it saves and rewinds like everything else.
+#import "replay"
+
+void on_key(rp_world *w, const char *key, bool down, int player) {
+    rp_node *me = rp_node_at(w, f"/data/input/p{player}".data());
+    if (!me) return;
+    if (strchr(key, '.')) {}                              // ("." can't be in a field's name: not kept)
+    else if (down) {
+        rp_set_bool(me, f"held.{key}".data(), true);
+        rp_set_bool(me, f"taps.{key}".data(), true);
+    } else rp_unset(me, f"held.{key}".data());
+}

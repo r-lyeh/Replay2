@@ -1,0 +1,22 @@
+// paddle: A / D or the arrows move it, or the mouse (it follows the pointer once that moves or clicks in the game;
+// the keys take over again when pressed). A click is as Space. Its speed is kept (bat.vx): the ball takes some on a hit
+#import "replay"
+
+void run(rp_world *w, rp_node *n, double dt) {
+    rp_node *g = rp_node_at(w, "/data/game");
+    double half = rp_num(n, "rect.w") / 2, x = rp_num(n, "transform.x"), before = x;
+    double dir = rp_axis(w, "left", "right", 1);
+    double mx = 0, my = 0;
+    bool has = rp_mouse(w, 1, &mx, &my);
+    if (dir != 0) rp_set_bool(g, "pointer.use", false);
+    if (has && (rp_key_down(w, "mouse left", 1) || fabs(mx - rp_num(g, "pointer.x")) > 1)) rp_set_bool(g, "pointer.use", true);
+    if (has) rp_set_num(g, "pointer.x", mx);
+    if (rp_bool(g, "pointer.use") && has) x = mx;
+    else x += dir * 420 * dt;
+    if (x < -300 + half) x = -300 + half;
+    if (x > 300 - half) x = 300 - half;
+    rp_set_num(n, "transform.x", x);
+    rp_set_num(n, "bat.vx", dt > 0 ? (x - before) / dt : 0);
+}
+
+const char *requires(void) { return "transform bat rect"; }

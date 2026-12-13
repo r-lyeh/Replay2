@@ -1,0 +1,9 @@
+// spin: a node's transform turns by its `spin` (radians a second). Transforms compose down the tree: the earth
+// goes round the sun, the moon round the earth
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *ns[256];
+    int n = rp_query(w, "transform spin", ns, 256);
+    for (int i = 0; i < n; i++) rp_set_num(ns[i], "transform.r", rp_num(ns[i], "transform.r") + rp_num(ns[i], "spin") * dt);
+}

@@ -1,0 +1,98 @@
+// ball: launched by Space (or a click), moved in steps of 4 units at most (a fast ball can't jump through anything);
+// walls, the paddle's top (where it lands sets the angle, never flat; its speed adds a little), bricks (the nearest
+// point of each to the ball's middle: a circle, not a box). Below the paddle: a life gone. Space after the end: again
+#import "replay"
+
+static const double SPEED = 300;
+static void reset_ball(rp_world *w, rp_node *b) {
+    rp_node *p = rp_node_at(w, "/objects/paddle");
+    rp_set_num(b, "transform.x", rp_num(p, "transform.x")); rp_set_num(b, "transform.y", 145);
+    rp_set_num(b, "vel.x", 120); rp_set_num(b, "vel.y", -275);
+}
+static bool launch(rp_world *w) { return rp_pressed(w, "launch", 1) || rp_key_pressed(w, "mouse left", 1); }
+
+void run(rp_world *w, rp_node *n, double dt) {
+    rp_node *g = rp_node_at(w, "/data/game"), *p = rp_node_at(w, "/objects/paddle");
+    rp_node *bricks[256];
+    int nb = rp_query(w, "brick transform rect", bricks, 256);
+    if (!nb) {                            // (the wall: made from /data/rules' bricks, under /entities: never saved)
+        rp_node *r = rp_node_at(w, "/data/rules");
+        int rows = (int)rp_int(r, "bricks.rows"), cols = (int)rp_int(r, "bricks.cols");
+        double bw = rp_num(r, "bricks.w"), bh = rp_num(r, "bricks.h"), gap = rp_num(r, "bricks.gap"), top = rp_num(r, "bricks.top");
+        double sx = -((cols * (bw + gap) - gap) / 2) + bw / 2;
+        for (int y = 0; y < rows; y++) {
+            int k = y % rp_count(r, "bricks.colors");
+            rp_spawn(w, f"/entities/bricks/{y + 1}".data(), f"{{ color: [{rp_int(r, f\"bricks.colors[{k}][0]\".data())}, {rp_int(r, f\"bricks.colors[{k}][1]\".data())}, {rp_int(r, f\"bricks.colors[{k}][2]\".data())}] }}".data());
+            for (int x = 0; x < cols; x++)
+                rp_spawn(w, f"/entities/bricks/{y + 1}/{x + 1}".data(), f"{{ transform: {{ x: {sx + x * (bw + gap)}, y: {top + y * (bh + gap)} }}, rect: {{ fill: true, w: {bw}, h: {bh} }}, brick: {{ broken: false }} }}".data());
+        }
+        nb = rp_query(w, "brick transform rect", bricks, 256);
+        rp_set_int(g, "game.bricks", nb);
+    }
+    if (rp_bool(g, "game.over")) {
+        if (!launch(w)) return;
+        rp_set_int(g, "game.score", 0); rp_set_int(g, "game.lives", 3); rp_set_int(g, "game.bricks", nb);
+        rp_set_bool(g, "game.over", false); rp_set_bool(g, "game.started", false);
+        for (int i = 0; i < nb; i++) { rp_set_bool(bricks[i], "brick.broken", false); rp_unset(bricks[i], "hidden"); }
+        reset_ball(w, n);
+        return;
+    }
+    if (!rp_bool(g, "game.started")) {
+        rp_set_num(n, "transform.x", rp_num(p, "transform.x")); rp_set_num(n, "transform.y", 145);
+        if (launch(w)) rp_set_bool(g, "game.started", true);
+        return;
+    }
+    double x = rp_num(n, "transform.x"), y = rp_num(n, "transform.y"), vx = rp_num(n, "vel.x"), vy = rp_num(n, "vel.y"), r = rp_num(n, "circle.r");
+    double px = rp_num(p, "transform.x"), py = rp_num(p, "transform.y"), pw = rp_num(p, "rect.w") / 2, ph = rp_num(p, "rect.h") / 2;
+    double dist = sqrt(vx * vx + vy * vy) * dt;
+    int steps = (int)ceil(dist / 4);
+    if (steps < 1) steps = 1;
+    double sdt = dt / steps;
+    for (int s = 0; s < steps; s++) {
+        double prev_y = y;
+        x += vx * sdt; y += vy * sdt;
+        if (x - r < -300) { x = -300 + r; vx = fabs(vx); }
+        if (x + r > 300) { x = 300 - r; vx = -fabs(vx); }
+        if (y - r < -200) { y = -200 + r; vy = fabs(vy); }
+        double nx = fmax(px - pw, fmin(px + pw, x));
+        if (vy > 0 && prev_y + r <= py - ph + 0.01 && y + r >= py - ph && fabs(x - nx) <= r * 0.7) {
+            y = py - ph - r;
+            double off = fmax(-1, fmin(1, (x - px) / pw)), rad = 3.14159265358979 / 180;
+            double a = off * 60 * rad + rp_num(p, "bat.vx") / 420 * 10 * rad;
+            a = fmax(-65 * rad, fmin(65 * rad, a));
+            vx = sin(a) * SPEED; vy = -cos(a) * SPEED;
+            rp_sound(w, "bat", 0.4);
+        } else if (y > py - ph && y < py + ph + r && fabs(x - px) < pw + r) {
+            double side = x < px ? -1 : 1;
+            x = px + side * (pw + r); vx = side * fabs(vx);
+        }
+        bool hit = false;
+        for (int i = 0; i < nb && !hit; i++) {
+            if (rp_bool(bricks[i], "brick.broken")) continue;
+            double bx = rp_num(bricks[i], "transform.x"), by = rp_num(bricks[i], "transform.y");
+            double bw = rp_num(bricks[i], "rect.w") / 2, bh = rp_num(bricks[i], "rect.h") / 2;
+            double cx = fmax(bx - bw, fmin(bx + bw, x)), cy = fmax(by - bh, fmin(by + bh, y));
+            double dx = x - cx, dy = y - cy;
+            if (dx * dx + dy * dy > r * r) continue;
+            rp_set_bool(bricks[i], "brick.broken", true);
+            rp_set_bool(bricks[i], "hidden", true);
+            rp_set_int(g, "game.score", rp_int(g, "game.score") + 10);
+            rp_set_int(g, "game.bricks", rp_int(g, "game.bricks") - 1);
+            rp_sound(w, "brick", 0.4);
+            if (fabs(dx) > fabs(dy)) { if (dx * vx < 0) vx = -vx; x = cx + (dx >= 0 ? r : -r); }
+            else { if (dy * vy < 0 || dy == 0) vy = -vy; y = cy + (dy >= 0 ? r : -r); }
+            hit = true;
+        }
+        if (hit) break;                   // (one brick a frame)
+    }
+    rp_set_num(n, "transform.x", x); rp_set_num(n, "transform.y", y); rp_set_num(n, "vel.x", vx); rp_set_num(n, "vel.y", vy);
+    if (y - r > 200) {
+        rp_set_int(g, "game.lives", rp_int(g, "game.lives") - 1);
+        rp_sound(w, "lost", 0.5);
+        if (rp_int(g, "game.lives") <= 0) rp_set_bool(g, "game.over", true);
+        else { rp_set_bool(g, "game.started", false); reset_ball(w, n); }
+    }
+    if (rp_int(g, "game.bricks") <= 0) rp_set_bool(g, "game.over", true);
+}
+
+const char *requires(void) { return "transform vel circle"; }

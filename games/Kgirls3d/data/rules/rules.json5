@@ -1,0 +1,11 @@
+// FWK v1's numbers, in its units (unit: meters a FWK unit; its girl is drawn at scale 2)
+{
+  unit: 0.5,
+  pivot_yaw: 170,                         // radians added to where she faces (Replay's kgirls3d.lua's number, as it is)
+  fps: 30, frames: 507,                   // the take's frames a second, and how many
+  speed: 12,                              // units / s
+  jump_time: 1.5, jump_height: 6,         // s, units
+  punch_time: 0.5, punch_dash: 2,         // s, units
+  keep: { up: 0.7875, other: 0.628, punching: 1 },   // the way she goes, kept a frame (at 60 fps)
+  cam: { up: 10, away: 10, follow: 0.01 },           // units; the share of the way a frame (at 60 fps)
+}

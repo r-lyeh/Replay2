@@ -1,0 +1,15 @@
+// a dungeon (plugins/levels): its settings; Write map makes the tile map beside it
+{
+  seed: 1,
+  w: 48,
+  h: 32,
+  rooms: 9,
+  room_min: 4,
+  room_max: 9,
+  loops: 0.25,
+  theme: "stone",
+  torches: 0.12,
+  clutter: 0.08,
+  doors: true,
+  auto_walls: true,
+}

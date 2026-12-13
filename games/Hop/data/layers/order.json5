@@ -1,0 +1,2 @@
+// the draw order, bottom to top: what has no layer is "default" (the sky), then the map, the player, the HUD
+["default", "level", "player", "hud"]

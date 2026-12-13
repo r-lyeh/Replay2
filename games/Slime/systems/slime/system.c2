@@ -1,0 +1,20 @@
+// slime: moved by the actions; hopping plays slime.anim's "hop", whose last frame goes back to "idle" by itself. The .anim
+// says when it squishes (a sound) and when it lands ("fx", on_event): the sprite animator edits it (double-click it)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *n = rp_node_at(w, "/objects/slime"), *s = rp_node_at(w, "/data/state");
+    if (!n || !s) return;
+    double y = rp_num(s, "game.y"), vy = rp_num(s, "game.vy"), ax = rp_axis(w, "left", "right", 0);
+    if (y == 0 && rp_pressed(w, "hop", 0)) { vy = -300; rp_anim_play(n, "hop"); }
+    if (y < 0 || vy < 0) { y += vy * dt; vy += 900 * dt; }
+    if (y >= 0) { y = 0; vy = fmin(vy, 0); }
+    rp_set_num(s, "game.y", y); rp_set_num(s, "game.vy", vy);
+    rp_set_num(n, "transform.x", fmax(-215, fmin(215, rp_num(n, "transform.x") + ax * 130 * dt)));
+    rp_set_num(n, "transform.y", 85 + y);
+    if (ax != 0) rp_set_bool(n, "anim.flip", ax < 0);
+}
+
+void on_event(rp_world *w, const char *name, const char *data) {
+    if (!strcmp(name, "fx")) rp_set_num(rp_node_at(w, "/data/state"), "game.dust", rp_time(w));   // ("dust": the hop's last frame)
+}

@@ -1,0 +1,18 @@
+{
+  hunger: 78,
+  happiness: 88,
+  energy: 82,
+  cleanliness: 96,
+  affection: 12,
+  age_days: 1,
+  care_count: 0,
+  play_seconds: 0,
+  mood: "idle",
+  mood_time: 0,
+  clock: 0,
+  save_clock: 0,
+  born_at: 0,
+  saved_at: 0,
+  message: "A little red panda is happy you're here. <3",
+  anchor: "carpet",
+}

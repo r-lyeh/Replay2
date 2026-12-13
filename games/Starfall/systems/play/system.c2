@@ -1,0 +1,157 @@
+// play: the ship (to the mouse on a spring, or flown by the keys / a pad), its shots (two, ten times a second while
+// the button or Space is held) hurting the ships and the boss, the stage (assets/starfall.bullets: its waves, the
+// boss's phases, their bullets; rp_stage keeps it in /data/stage), the hits on our core, the sparks. The state:
+// /data/state's game, shots ([x, y...]), fx (sparks: [x, y, vx, vy, life, max, size, rgb...])
+#import "replay"
+
+enum { MAXSH = 256, MAXFX = 900 };
+static double shots[MAXSH * 2], fx[MAXFX * 8];
+static int nsh, nfx;
+static char buf[65536];
+
+static double rnd(rp_node *s) { long long v = rp_int(s, "game.seed") * 16807 % 2147483647; rp_set_int(s, "game.seed", v); return (double)v / 2147483647; }
+static void boom(rp_node *s, double x, double y, int n, int rgb, double size, double speed) {   // sparks flying out
+    for (int i = 0; i < n && nfx < MAXFX; i++) {
+        double a = rnd(s) * 6.283185307, v = (0.3 + rnd(s)) * speed, life = 0.35 + rnd(s) * 0.45;
+        double *f = &fx[nfx++ * 8];
+        f[0] = x; f[1] = y; f[2] = cos(a) * v; f[3] = sin(a) * v; f[4] = life; f[5] = life; f[6] = size; f[7] = rgb;
+    }
+}
+static void banner(rp_node *s, const char *text, double secs) { rp_set_str(s, "game.banner", text); rp_set_num(s, "game.banner_t", secs); }
+static void put_list(rp_node *s, const char *name, const double *v, int n) {
+    int at = snprintf(buf, sizeof buf, "[");
+    for (int i = 0; i < n && at < (int)sizeof buf - 40; i++) at += snprintf(buf + at, sizeof buf - at, "%s%.2f", i ? "," : "", v[i]);
+    snprintf(buf + at, sizeof buf - at, "]");
+    rp_set_json(s, name, buf);
+}
+static void reset(rp_world *w, rp_node *s, rp_node *R, rp_node *st) {
+    int nships = 0;
+    rp_stage_info(st, rp_str(R, "rules.stage"), NULL, NULL, &nships, NULL);
+    rp_set_json(s, "game", f"{{ t: 0, score: 0, lives: 3, mode: 'play', kills: 0, ships: {nships}, boss_done: 0, x: 0, y: {rp_num(R, \"rules.h\") / 2 - 80}, vx: 0, vy: 0, safe: 2, cool: 0, seed: {rp_int(s, \"game.seed\")}, use_pad: false, mx: 0, my: 0, banner: '', banner_t: 0, msg: '', spin1: 0, spin2: 0, started: true }}".data());
+    nsh = nfx = 0;
+    rp_stage(st, rp_str(R, "rules.stage"), 20261022, 0, 0, 0);   // (the stage: its ships, the boss, their bullets)
+    banner(s, "STAGE 1", 2);
+}
+static void hurt(rp_world *w, rp_node *s, rp_node *st) {   // our core was hit
+    if (rp_num(s, "game.safe") > 0 || strcmp(rp_str(s, "game.mode"), "play")) return;
+    long long lives = rp_int(s, "game.lives") - 1;
+    rp_set_int(s, "game.lives", lives);
+    boom(s, rp_num(s, "game.x"), rp_num(s, "game.y"), 40, 0xffaa5a, 14, 260);
+    rp_stage_clear(st, 0.8);              // (a breather: the bullets on screen fade away, harmless)
+    rp_sound(w, "hurt", 0.6);
+    if (lives <= 0) { rp_set_str(s, "game.mode", "over"); banner(s, "GAME OVER", 1e9); rp_set_str(s, "game.msg", "CLICK OR SPACE TO PLAY AGAIN"); }
+    else rp_set_num(s, "game.safe", 2.5);
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *R = rp_node_at(w, "/data/rules"), *st = rp_node_at(w, "/data/stage");
+    const char *file = rp_str(R, "rules.stage");
+    if (!rp_bool(s, "game.started")) reset(w, s, R, st);
+    nsh = rp_count(s, "shots") / 2; nfx = rp_count(s, "fx") / 8;
+    if (nsh > MAXSH) nsh = MAXSH; if (nfx > MAXFX) nfx = MAXFX;
+    for (int i = 0; i < nsh * 2; i++) shots[i] = rp_num(s, f"shots[{i}]".data());
+    for (int i = 0; i < nfx * 8; i++) fx[i] = rp_num(s, f"fx[{i}]".data());
+    if (dt > 1 / 30.0) dt = 1 / 30.0;
+    bool click = rp_key_pressed(w, "mouse left", 1);
+    if (strcmp(rp_str(s, "game.mode"), "play") && (click || rp_pressed(w, "again", 0))) { reset(w, s, R, st); nsh = nfx = 0; }
+    double t = rp_num(s, "game.t") + dt, W = rp_num(R, "rules.w"), H = rp_num(R, "rules.h");
+    rp_set_num(s, "game.t", t);
+    double safe = fmax(0, rp_num(s, "game.safe") - dt);
+    rp_set_num(s, "game.safe", safe);
+    rp_set_num(s, "game.banner_t", rp_num(s, "game.banner_t") - dt);
+    // the ship: to the mouse (a spring: stiff, damped), or flown by the keys (accelerated toward the speed asked)
+    double kx = rp_axis(w, "left", "right", 0), ky = rp_axis(w, "up", "down", 0), mx = 0, my = 0;
+    bool has_m = rp_mouse(w, 1, &mx, &my);
+    if (kx != 0 || ky != 0) rp_set_bool(s, "game.use_pad", true);
+    if (has_m && (rp_key_down(w, "mouse left", 1) || fabs(mx - rp_num(s, "game.mx")) + fabs(my - rp_num(s, "game.my")) > 2)) rp_set_bool(s, "game.use_pad", false);
+    if (has_m) { rp_set_num(s, "game.mx", mx); rp_set_num(s, "game.my", my); }
+    double x = rp_num(s, "game.x"), y = rp_num(s, "game.y"), vx = rp_num(s, "game.vx"), vy = rp_num(s, "game.vy");
+    const char *mode = rp_str(s, "game.mode");
+    if (strcmp(mode, "over")) {
+        if (rp_bool(s, "game.use_pad") || !has_m) {
+            double k = 1 - exp(-10 * dt);
+            vx += (kx * 430 - vx) * k; vy += (ky * 430 - vy) * k;
+        } else {
+            double ax = (mx - x) * 90 - vx * 17, ay = (my - y) * 90 - vy * 17;
+            vx += ax * dt; vy += ay * dt;
+        }
+        double sp = sqrt(vx * vx + vy * vy);
+        if (sp > 700) { vx = vx / sp * 700; vy = vy / sp * 700; }
+        x = fmax(-W / 2 + 20, fmin(W / 2 - 20, x + vx * dt));
+        y = fmax(-H / 2 + 30, fmin(H / 2 - 20, y + vy * dt));
+        rp_set_num(s, "game.x", x); rp_set_num(s, "game.y", y); rp_set_num(s, "game.vx", vx); rp_set_num(s, "game.vy", vy);
+    }
+    // firing: two shots ten times a second while held; they hurt the ships and the boss
+    double cool = rp_num(s, "game.cool") - dt;
+    bool firing = rp_key_down(w, "mouse left", 1) || rp_action(w, "fire", 0);
+    if (firing && cool <= 0 && !strcmp(mode, "play") && nsh + 2 <= MAXSH) {
+        cool = 0.1;
+        shots[nsh * 2] = x - 9; shots[nsh * 2 + 1] = y - 20; nsh++;
+        shots[nsh * 2] = x + 9; shots[nsh * 2 + 1] = y - 20; nsh++;
+        rp_sound(w, "shot", 0.15);
+    }
+    rp_set_num(s, "game.cool", cool);
+    int ns = rp_stage_ships(st);
+    double ships[64][6];
+    if (ns > 64) ns = 64;
+    for (int i = 0; i < ns; i++) rp_stage_ship(st, i, ships[i]);
+    double b[9];
+    bool has_b = rp_stage_boss(st, b);
+    bool boss_hurt = false;
+    int keep = 0;
+    for (int i = 0; i < nsh; i++) {
+        double sx = shots[i * 2], sy = shots[i * 2 + 1] - 900 * dt;
+        bool alive = sy > -H / 2 - 20;
+        for (int e = 0; e < ns && alive; e++)
+            if (ships[e][4] > 0 && (sx - ships[e][1]) * (sx - ships[e][1]) + (sy - ships[e][2]) * (sy - ships[e][2]) < pow(ships[e][3] * 0.45, 2)) {
+                ships[e][4] -= 1; ships[e][5] = 0.08; alive = false;
+                boom(s, sx, sy, 3, 0xffd890, 6, 120);
+            }
+        if (alive && has_b && b[2] > 0 && b[8] != 0 && (sx - b[0]) * (sx - b[0]) + (sy - b[1]) * (sy - b[1]) < pow(b[4] * 0.62, 2)) {
+            b[2] -= 1; b[6] = 0.06; alive = false; boss_hurt = true;
+            boom(s, sx, sy, 2, 0xc8b8a8, 7, 140);
+        }
+        if (alive) { shots[keep * 2] = sx; shots[keep * 2 + 1] = sy; keep++; }
+    }
+    nsh = keep;
+    if (boss_hurt) rp_stage_hurt(st, -1, b[2], b[6]);
+    for (int e = ns - 1; e >= 0; e--) {   // ships shot down; ships that ram us
+        if (ships[e][4] > 0 && rp_num(s, "game.safe") <= 0 && pow(ships[e][1] - x, 2) + pow(ships[e][2] - y, 2) < pow(ships[e][3] * 0.4, 2)) { ships[e][4] = 0; hurt(w, s, st); }
+        if (ships[e][4] <= 0) {
+            rp_set_int(s, "game.kills", rp_int(s, "game.kills") + 1);
+            boom(s, ships[e][1], ships[e][2], 24, 0x7ad0ff, 12, 220);
+            rp_sound(w, "boom", 0.4);
+        }
+        rp_stage_hurt(st, e, ships[e][4], ships[e][5]);
+    }
+    // the stage: the waves, the boss (what happened: banners and sparks)
+    int ev = rp_stage(st, file, 0, dt, x, y);
+    has_b = rp_stage_boss(st, b);
+    if (ev & 2) banner(s, "WARNING", 2.5);
+    if ((ev & 4) && b[7] > 1) { boom(s, b[0], b[1], 50, 0xff8a60, 16, 300); banner(s, f"PHASE {(int)b[7]}".data(), 1.2); }
+    if ((ev & (8 | 16)) && !strcmp(rp_str(s, "game.mode"), "play")) {
+        if (has_b) {
+            for (int k = 1; k <= 6; k++) boom(s, b[0] + (rnd(s) - 0.5) * 160, b[1] + (rnd(s) - 0.5) * 160, 40, k % 2 == 0 ? 0xffb060 : 0xc8b8a8, 16, 320);
+            rp_set_num(s, "game.boss_done", 1);
+        }
+        rp_set_str(s, "game.mode", "won");
+        banner(s, "STAGE CLEAR", 1e9);
+        rp_set_str(s, "game.msg", "CLICK OR SPACE TO PLAY AGAIN");
+    }
+    if (has_b && b[2] > 0) {              // (its rocks turn faster as it weakens)
+        double rage = fmax(1, b[7]);
+        rp_set_num(s, "game.spin1", rp_num(s, "game.spin1") + (0.45 + rage * 0.15) * dt);
+        rp_set_num(s, "game.spin2", rp_num(s, "game.spin2") - (0.3 + rage * 0.1) * dt);
+        if (b[8] != 0 && rp_num(s, "game.safe") <= 0 && pow(b[0] - x, 2) + pow(b[1] - y, 2) < pow(b[4] * 0.55, 2)) hurt(w, s, st);
+    }
+    if (!strcmp(rp_str(s, "game.mode"), "play") && rp_num(s, "game.safe") <= 0 && rp_stage_hit(st, file, x, y + 2, 4)) hurt(w, s, st);
+    keep = 0;
+    for (int i = 0; i < nfx; i++) {
+        double *f = &fx[i * 8];
+        f[4] -= dt; f[0] += f[2] * dt; f[1] += f[3] * dt; f[2] *= 1 - 2 * dt; f[3] *= 1 - 2 * dt;
+        if (f[4] > 0) { if (keep != i) memcpy(&fx[keep * 8], f, sizeof(double) * 8); keep++; }
+    }
+    nfx = keep;
+    put_list(s, "shots", shots, nsh * 2);
+    put_list(s, "fx", fx, nfx * 8);
+}

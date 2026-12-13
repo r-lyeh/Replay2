@@ -1,0 +1,27 @@
+// apples: they fall; the slime eats those its hitbox touches (slime.anim's: another for each frame, smaller when it's up)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *all = rp_node_at(w, "/objects/apples"), *slime = rp_node_at(w, "/objects/slime"), *s = rp_node_at(w, "/data/state");
+    if (!all || !slime || !s) return;
+    for (int i = 0; i < 4; i++) {
+        char at[40];
+        snprintf(at, sizeof at, "/objects/apples/a%d", i);
+        rp_node *a = rp_node_at(w, at);
+        if (!a) a = rp_spawn(w, at, "{ transform: { x: 999, y: 999 }, circle: { r: 6, fill: true }, color: [235, 80, 80] }");
+        double x = rp_num(a, "transform.x"), y = rp_num(a, "transform.y") + (40 + i * 12) * dt, x0, y0, x1, y1;
+        bool eaten = rp_anim_hit(slime, 0, &x0, &y0, &x1, &y1) && x > x0 - 6 && x < x1 + 6 && y > y0 - 6 && y < y1 + 6;
+        if (eaten) {
+            int n = rp_int(s, "game.eaten") + 1;
+            rp_set_int(s, "game.eaten", n);
+            rp_sound(w, "eat", 0.5);
+            rp_set_str(rp_node_at(w, "/objects/hud/score"), "text.value", f"apples {n}".data());
+        }
+        if (eaten || y > 84) {            // (another, from above: its place from a seed kept in the world)
+            long long seed = rp_int(s, "game.seed") * 48271LL % 2147483647;
+            rp_set_int(s, "game.seed", (int)seed);
+            x = (double)(seed % 400) - 200; y = -140 - (double)(seed / 400 % 120);
+        }
+        rp_set_num(a, "transform.x", x); rp_set_num(a, "transform.y", y);
+    }
+}

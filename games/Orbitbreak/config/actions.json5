@@ -1,0 +1,6 @@
+{
+  left: ["a", "left", "pad left"],
+  right: ["d", "right", "pad right"],
+  pulse: ["space", "pad a", "pad x"],
+  again: ["r", "space", "return", "pad start", "pad a"],
+}

@@ -1,0 +1,5 @@
+// the game's actions and their keys (rp_pressed): the arrows, WASD, a pad
+{
+  up: ["up", "w", "pad up"], down: ["down", "s", "pad down"], left: ["left", "a", "pad left"], right: ["right", "d", "pad right"],
+  again: ["space", "return", "pad a", "pad start"],
+}

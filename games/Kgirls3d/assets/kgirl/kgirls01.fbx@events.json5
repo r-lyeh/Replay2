@@ -1,0 +1,7 @@
+// what happens at her clips' times (frames: fps), sent to the systems' on_event as she goes past them, whatever clip
+// plays there: the Model viewer (double-click kgirls01.fbx) shows them on the time, adds and removes them
+{
+  fps: 30,
+  Run: [[3, "step", { foot: "left" }], [13, "step", { foot: "right" }]],
+  "Punch Loop": [[5, "swing"]],
+}

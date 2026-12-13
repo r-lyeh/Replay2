@@ -1,0 +1,389 @@
+// localization: a game's texts in several languages (Replay's plugins/localization): .loc files, CSV (UTF-8):
+//     key,en,es,#note
+//     title,My game,Mi juego,the window's title
+//     lives|one,{n} life,{n} vida
+//     lives|other,{n} lives,{n} vidas
+// The first row names the languages (en, es, pt-br...); a column starting with # is a note. A key with |one,
+// |other... is a plural form. A .loc opens as a table: a row a key, a column a language (the first is the source
+// the others translate). Red: missing; orange: much longer than the source (it may not fit). The header says how
+// many are missing in each language. Click a row: its key and texts on the right, to type. Find filters by key or
+// text. + Key, Delete, Make plural (|one and |other), + Language, Remove (the last one). Ctrl+Z / Ctrl+Y, Ctrl+S.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+enum { COLS = 16, FIELD = 1024, UNDO = 64 };
+
+typedef struct row { char *f[COLS]; } row;
+
+typedef struct locdoc {
+    char path[1024];
+    int ncols;
+    char *head[COLS];                     // key, the languages, notes
+    row *rows;
+    int n, cap;
+    int sel;                              // the selected row (-1: none)
+    int edit_row;                         // (the row the fields below hold)
+    char buf[COLS][FIELD];
+    char find[128], lang[32];
+    char *undo[UNDO], *redo[UNDO];        // the file's text before each change
+    int nundo, nredo;
+    char *saved;                          // as last saved
+    int moved;                            // (the arrows moved the selection: brought into view, its index shown)
+    int typing;                           // (the field typed in, row * COLS + column + 1: one undo step for its typing)
+} locdoc;
+
+const char *files(void) { return "loc"; }
+const char *title(void) { return "Localization"; }      // (its name in menus, as Replay's P.title)
+const char *category(void) { return "Gameplay"; }   // (the Plugins menu: Gameplay >)
+
+static char *dup(const char *s) { size_t n = strlen(s ? s : ""); char *d = malloc(n + 1); memcpy(d, s ? s : "", n + 1); return d; }
+static void set(char **slot, const char *s) { free(*slot); *slot = dup(s); }
+
+static void clear(locdoc *d) {
+    for (int c = 0; c < COLS; c++) { free(d->head[c]); d->head[c] = NULL; }
+    for (int i = 0; i < d->n; i++) for (int c = 0; c < COLS; c++) free(d->rows[i].f[c]);
+    d->n = 0;
+    d->ncols = 0;
+}
+
+static row *add_row(locdoc *d) {
+    if (d->n == d->cap) { d->cap = d->cap ? d->cap * 2 : 64; d->rows = realloc(d->rows, d->cap * sizeof *d->rows); }
+    row *r = &d->rows[d->n++];
+    for (int c = 0; c < COLS; c++) r->f[c] = dup("");
+    return r;
+}
+
+// CSV (loc.lua's: commas, "quoted" when a field has a comma, a quote, a line break or edge spaces; a BOM; CRLF)
+static void parse(locdoc *d, const char *t) {
+    clear(d);
+    if ((unsigned char)t[0] == 0xEF && (unsigned char)t[1] == 0xBB && (unsigned char)t[2] == 0xBF) t += 3;
+    char *field = malloc(strlen(t) + 1);
+    int fl = 0, col = 0, line = 0;
+    bool quoted = false, any = false;
+    char *cells[COLS] = { 0 };
+    for (const char *c = t;; c++) {
+        bool end = !*c;
+        if (!end && quoted) {
+            if (*c == '"') { if (c[1] == '"') { field[fl++] = '"'; c++; } else quoted = false; }
+            else field[fl++] = *c;
+            continue;
+        }
+        if (!end && *c == '"') { quoted = true; any = true; continue; }
+        if (!end && *c == '\r') continue;
+        if (end || *c == ',' || *c == '\n') {
+            field[fl] = 0;
+            if (col < COLS) cells[col] = dup(field);
+            col++;
+            fl = 0;
+            if (end || *c == '\n') {
+                bool blank = col == 1 && !cells[0][0] && !any;
+                if (!blank) {
+                    if (line == 0) { d->ncols = col < COLS ? col : COLS; for (int k = 0; k < d->ncols; k++) { d->head[k] = cells[k]; cells[k] = NULL; } }
+                    else { row *r = add_row(d); for (int k = 0; k < COLS && k < col; k++) if (cells[k]) { free(r->f[k]); r->f[k] = cells[k]; cells[k] = NULL; } }
+                    line++;
+                }
+                for (int k = 0; k < COLS; k++) { free(cells[k]); cells[k] = NULL; }
+                col = 0;
+                any = false;
+                if (end) break;
+            }
+            continue;
+        }
+        field[fl++] = *c;
+        any = true;
+    }
+    free(field);
+    if (!d->ncols) { d->ncols = 2; d->head[0] = dup("key"); d->head[1] = dup("en"); }
+    for (int k = 0; k < d->ncols; k++) if (!d->head[k]) d->head[k] = dup("");
+}
+
+static void put(char **o, size_t *n, size_t *cap, const char *s, size_t k) {
+    if (*n + k + 1 > *cap) { *cap = (*n + k + 1) * 2; *o = realloc(*o, *cap); }
+    memcpy(*o + *n, s, k);
+    *n += k;
+    (*o)[*n] = 0;
+}
+static void put_field(char **o, size_t *n, size_t *cap, const char *s) {
+    size_t l = strlen(s);
+    bool q = strpbrk(s, ",\"\n\r") || (l && (isspace((unsigned char)s[0]) || isspace((unsigned char)s[l - 1])));
+    if (!q) { put(o, n, cap, s, l); return; }
+    put(o, n, cap, "\"", 1);
+    for (const char *c = s; *c; c++) { put(o, n, cap, c, 1); if (*c == '"') put(o, n, cap, "\"", 1); }   // ("" inside)
+    put(o, n, cap, "\"", 1);
+}
+static char *encode(locdoc *d) {
+    char *o = NULL;
+    size_t n = 0, cap = 0;
+    put(&o, &n, &cap, "", 0);
+    for (int i = -1; i < d->n; i++) {
+        int last = d->ncols;
+        if (i >= 0) while (last > 1 && !d->rows[i].f[last - 1][0]) last--;   // (no empty fields at the end of a row)
+        for (int c = 0; c < last; c++) {
+            if (c) put(&o, &n, &cap, ",", 1);
+            put_field(&o, &n, &cap, i < 0 ? d->head[c] : d->rows[i].f[c]);
+        }
+        put(&o, &n, &cap, "\n", 1);
+    }
+    return o;
+}
+
+static bool is_lang(locdoc *d, int c) { return c > 0 && c < d->ncols && d->head[c][0] != '#'; }
+
+static void snapshot(locdoc *d) {         // before a change: the text, for Undo
+    if (d->nundo == UNDO) { free(d->undo[0]); memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+    d->undo[d->nundo++] = encode(d);
+    for (int i = 0; i < d->nredo; i++) free(d->redo[i]);
+    d->nredo = 0;
+}
+
+static void load_row(locdoc *d) {         // the selected row into the fields
+    d->edit_row = d->sel;
+    for (int c = 0; c < COLS; c++) {
+        const char *s = d->sel >= 0 && c < d->ncols ? d->rows[d->sel].f[c] : "";
+        snprintf(d->buf[c], FIELD, "%s", s);
+    }
+}
+
+void *open(const char *path) {
+    locdoc *d = calloc(1, sizeof *d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    int len;
+    char *t = ed_read_file(path, &len);
+    if (!t) { ed_log("can't read that file"); free(d); return NULL; }
+    parse(d, t);
+    ed_free(t);
+    d->saved = encode(d);
+    d->sel = d->n ? 0 : -1;
+    load_row(d);
+    return d;
+}
+
+void close(void *p) {
+    locdoc *d = p;
+    clear(d);
+    free(d->rows); free(d->saved);
+    for (int i = 0; i < d->nundo; i++) free(d->undo[i]);
+    for (int i = 0; i < d->nredo; i++) free(d->redo[i]);
+    free(d);
+}
+
+bool save(void *p, const char *path) {
+    locdoc *d = p;
+    char *t = encode(d);
+    bool ok = ed_write_file(path, t, (int)strlen(t));
+    if (ok) { free(d->saved); d->saved = t; } else free(t);
+    return ok;
+}
+
+static int utf8_len(const char *s) { int n = 0; for (; *s; s++) if (((unsigned char)*s & 0xC0) != 0x80) n++; return n; }
+
+static bool matches(locdoc *d, int i) {
+    if (!d->find[0]) return true;
+    for (int c = 0; c < d->ncols; c++) {
+        const char *h = d->rows[i].f[c];
+        for (const char *a = h; *a; a++) {
+            const char *x = a, *y = d->find;
+            while (*x && *y && tolower((unsigned char)*x) == tolower((unsigned char)*y)) { x++; y++; }
+            if (!*y) return true;
+        }
+    }
+    return false;
+}
+
+static void undo_redo(locdoc *d, bool redo) {
+    char **from = redo ? d->redo : d->undo, **to = redo ? d->undo : d->redo;
+    int *nf = redo ? &d->nredo : &d->nundo, *nt = redo ? &d->nundo : &d->nredo;
+    if (!*nf) return;
+    if (*nt < UNDO) to[(*nt)++] = encode(d);
+    char *t = from[--*nf];
+    parse(d, t);
+    free(t);
+    if (d->sel >= d->n) d->sel = d->n - 1;
+    load_row(d);
+}
+
+// its tab, on our widgets (editor/ux): the bar (Find, the counts, Undo / Redo), the table | the row's fields, the
+// buttons, the languages (narrow: the table on top, the rest under it)
+static void table(ux *x, locdoc *d, ui2d_rect r) {
+    const ux_theme *th = ux_get_theme(x);
+    int miss[COLS] = { 0 };
+    for (int i = 0; i < d->n; i++) for (int c = 1; c < d->ncols; c++) if (is_lang(d, c) && !d->rows[i].f[c][0]) miss[c]++;
+    char heads[COLS][64];
+    const char *titles[COLS];
+    for (int c = 0; c < d->ncols; c++) {
+        if (is_lang(d, c) && miss[c]) snprintf(heads[c], sizeof heads[c], "%s (%d missing)", d->head[c], miss[c]);
+        else snprintf(heads[c], sizeof heads[c], "%s", d->head[c]);
+        titles[c] = heads[c];
+    }
+    ux_table_begin(x, "table", r, titles, d->ncols);
+    int shown = 0;
+    for (int i = 0; i < d->n; i++) {
+        if (!matches(d, i)) continue;
+        if (i == d->sel && d->moved) { ux_table_reveal(x, shown); d->moved = 0; }
+        shown++;
+        if (ux_table_row(x, i == d->sel)) { d->sel = i; load_row(d); }
+        int src = utf8_len(d->rows[i].f[1 < d->ncols ? 1 : 0]);
+        for (int c = 0; c < d->ncols; c++) {
+            const char *t = d->rows[i].f[c];
+            ui2d_color col = th->c[UX_TEXT];
+            if (is_lang(d, c) && !t[0]) { t = "(missing)"; col = th->c[UX_DANGER]; }
+            else if (c > 1 && is_lang(d, c) && src > 0 && utf8_len(t) > src * 3 / 2 + 4) col = th->c[UX_WARNING];
+            else if (c > 0 && d->head[c][0] == '#') col = th->c[UX_TEXT3];
+            ux_table_cell(x, t, col);
+        }
+    }
+    ux_table_end(x);
+}
+
+static float buttons(ux *x, ui2d_rect *line, const char *icon, const char *label, bool on, bool *hit) {   // one more on the row
+    float w = ux_button_w(x, icon, label);
+    *hit = ux_button_in(x, ux_cut(line, 0, w, 6), label, icon, label, UX_TEXT, false, on);
+    return w;
+}
+
+static void side(ux *x, locdoc *d) {
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_rect line = ux_row(x, 0);
+    bool add, del, plural;
+    buttons(x, &line, UX_ICON_PLUS, "Key", true, &add);
+    buttons(x, &line, UX_ICON_TRASH_2, "Delete", d->sel >= 0, &del);
+    buttons(x, &line, NULL, "Make plural", d->sel >= 0 && !strchr(d->rows[d->sel].f[0], '|'), &plural);
+    if (add) {
+        snapshot(d);
+        row *r = add_row(d);
+        char k[32];
+        snprintf(k, sizeof k, "key%d", d->n);
+        set(&r->f[0], k);
+        d->sel = d->n - 1;
+        d->moved = 1;
+        load_row(d);
+    }
+    if (del && d->sel >= 0) {
+        snapshot(d);
+        for (int c = 0; c < COLS; c++) free(d->rows[d->sel].f[c]);
+        memmove(d->rows + d->sel, d->rows + d->sel + 1, (d->n - d->sel - 1) * sizeof *d->rows);
+        d->n--;
+        if (d->sel >= d->n) d->sel = d->n - 1;
+        load_row(d);
+    }
+    if (plural && d->sel >= 0) {
+        snapshot(d);                      // key -> key|one and key|other (the text kept in both)
+        row *r = &d->rows[d->sel];
+        char k[FIELD];
+        snprintf(k, sizeof k, "%s|other", r->f[0]);
+        int at = d->sel;
+        row *o = add_row(d);
+        r = &d->rows[at];
+        for (int c = 1; c < COLS; c++) set(&o->f[c], r->f[c]);
+        set(&o->f[0], k);
+        snprintf(k, sizeof k, "%s|one", r->f[0]);
+        set(&r->f[0], k);
+        row tmp = d->rows[d->n - 1];      // (|other right after |one)
+        memmove(d->rows + at + 2, d->rows + at + 1, (d->n - at - 2) * sizeof *d->rows);
+        d->rows[at + 1] = tmp;
+        load_row(d);
+    }
+    if (d->sel >= 0 && d->sel < d->n) {
+        bool ch = false;
+        int which = 0;
+        for (int c = 0; c < d->ncols; c++) {
+            ux_push_idi(x, c);
+            ux_text(x, c == 0 ? "key" : d->head[c], UX_MEDIUM, th->text_sm, c && d->head[c][0] == '#' ? UX_TEXT3 : UX_TEXT2);
+            if (ux_input(x, "f", ux_row(x, 0), d->buf[c], FIELD, c && is_lang(d, c) ? "(missing)" : "")) { ch = true; which = d->sel * COLS + c + 1; }
+            ux_pop_id(x);
+        }
+        if (ch && d->edit_row == d->sel) {
+            bool differs = false;
+            for (int c = 0; c < d->ncols; c++) differs |= strcmp(d->buf[c], d->rows[d->sel].f[c]) != 0;
+            if (differs) {
+                if (which != d->typing) snapshot(d);   // (typing on in the same field: the same undo step)
+                d->typing = which;
+                for (int c = 0; c < d->ncols; c++) set(&d->rows[d->sel].f[c], d->buf[c]);
+            }
+        }
+    }
+    ux_separator(x);
+    ux_text(x, "Languages", UX_MEDIUM, th->text_sm, UX_TEXT2);
+    line = ux_row(x, 0);
+    int last = -1;
+    for (int c = 2; c < d->ncols; c++) if (is_lang(d, c)) last = c;
+    char rm[48];
+    snprintf(rm, sizeof rm, "Remove %s", last >= 0 ? d->head[last] : "");
+    ui2d_rect rb = ux_cut(&line, 1, ux_button_w(x, NULL, rm), 6);
+    ui2d_rect ab = ux_cut(&line, 1, ux_button_w(x, UX_ICON_PLUS, "Add"), 6);
+    int e = ux_line(x, "lang", line, d->lang, sizeof d->lang, "es, fr, pt-br", NULL);
+    if ((ux_button_in(x, ab, "addlang", UX_ICON_PLUS, "Add", UX_TEXT, false, d->lang[0] && d->ncols < COLS) || (e == UX_LINE_ENTER && d->lang[0])) && d->ncols < COLS) {
+        snapshot(d);
+        int at = d->ncols;                // (before the notes)
+        while (at > 1 && d->head[at - 1][0] == '#') at--;
+        for (int i = 0; i < d->n; i++) {
+            free(d->rows[i].f[COLS - 1]);
+            memmove(d->rows[i].f + at + 1, d->rows[i].f + at, (COLS - 1 - at) * sizeof(char *));
+            d->rows[i].f[at] = dup("");
+        }
+        memmove(d->head + at + 1, d->head + at, (d->ncols - at) * sizeof(char *));
+        d->head[at] = dup(d->lang);
+        d->ncols++;
+        d->lang[0] = 0;
+        ux_line_set(x, "lang", "");
+        load_row(d);
+    }
+    if (ux_button_in(x, rb, "rmlang", NULL, rm, UX_DANGER, false, last >= 0) && last >= 0) {
+        snapshot(d);
+        for (int i = 0; i < d->n; i++) {
+            free(d->rows[i].f[last]);
+            memmove(d->rows[i].f + last, d->rows[i].f + last + 1, (COLS - 1 - last) * sizeof(char *));
+            d->rows[i].f[COLS - 1] = dup("");
+        }
+        free(d->head[last]);
+        memmove(d->head + last, d->head + last + 1, (d->ncols - last - 1) * sizeof(char *));
+        d->head[--d->ncols] = NULL;
+        load_row(d);
+    }
+}
+
+static void step_sel(locdoc *d, int dir) {   // the arrows: the next row shown (Find's)
+    for (int i = d->sel + dir; i >= 0 && i < d->n; i += dir)
+        if (matches(d, i)) { d->sel = i; d->moved = 1; load_row(d); return; }
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    locdoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    if (!ux_wants_keyboard(x)) {
+        d->typing = 0;                    // (no field typed in: the next typing, a step of its own)
+        if (ux_key(x, 'z', true)) undo_redo(d, false);
+        if (ux_key(x, 'y', true)) undo_redo(d, true);
+        if (ux_key(x, 0x40000052, false)) step_sel(d, -1);   // (up, down)
+        if (ux_key(x, 0x40000051, false)) step_sel(d, 1);
+    }
+    bool narrow = area.w < 700;
+    ui2d_rect sideb = narrow ? ux_cut(&area, 3, area.h * 0.5f, 8) : ux_cut(&area, 1, 300, 10);
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    ui2d_rect redo = ux_cut(&bar, 1, ux_button_w(x, UX_ICON_REDO_2, "Redo"), 4);
+    ui2d_rect undo = ux_cut(&bar, 1, ux_button_w(x, UX_ICON_UNDO_2, "Undo"), 8);
+    if (ux_button_in(x, undo, "undo", UX_ICON_UNDO_2, "Undo", UX_TEXT, false, d->nundo > 0)) { undo_redo(d, false); d->typing = 0; }
+    if (ux_button_in(x, redo, "redo", UX_ICON_REDO_2, "Redo", UX_TEXT, false, d->nredo > 0)) { undo_redo(d, true); d->typing = 0; }
+    ui2d_rect find = ux_cut(&bar, 0, fminf(240, bar.w * 0.6f), 10);
+    if (ux_line(x, "find", find, d->find, sizeof d->find, "Find: a key or a text", UX_ICON_SEARCH) == UX_LINE_ENTER) ux_focus(x, "find", d->find);   // (Enter: kept)
+    char info[64];
+    snprintf(info, sizeof info, "%d keys, %d languages", d->n, d->ncols - 1);
+    ux_text_in(x, bar, info, UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    table(x, d, area);
+    ux_column_begin(x, sideb);
+    ux_scroll_begin(x, "side", sideb);
+    side(x, d);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    char *now = encode(d);
+    bool dirty = strcmp(now, d->saved) != 0;
+    free(now);
+    return dirty;
+}
+
+void doc_menu_ux(ux *x, void *p) {       // its items in the Plugins menu, its file in view (Replay's)
+    locdoc *d = p;
+    if (ux_menu_item(x, "Edit as text", UX_ICON_CODE)) ed_code_goto(d->path, 1);
+}

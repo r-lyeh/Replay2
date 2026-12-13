@@ -1,0 +1,30 @@
+// walk: the player moves (arrows / WASD / a pad), not through walls or furniture (the room's solid layers), and not
+// while talking; walking over the bananas takes them
+#import "replay"
+
+bool free_at(rp_world *w, double x, double y) {   // (the feet: a small box)
+    rp_node *walls = rp_node_at(w, "/objects/room/walls"), *decor = rp_node_at(w, "/objects/room/decor");
+    return !rp_map_solid(walls, "walls", x, y + 4.5, 5, 2.5) && !rp_map_solid(decor, "decor", x, y + 4.5, 5, 2.5);
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *rl = rp_node_at(w, "/data/rules");
+    if (!st || !rl) return;
+    double dx = (rp_action(w, "right", 1) ? 1 : 0) - (rp_action(w, "left", 1) ? 1 : 0);
+    double dy = (rp_action(w, "down", 1) ? 1 : 0) - (rp_action(w, "up", 1) ? 1 : 0);
+    if (rp_bool(st, "talk.on")) { dx = 0; dy = 0; }
+    double x = rp_num(st, "walk.x"), y = rp_num(st, "walk.y"), facing = rp_num(st, "walk.facing");
+    if (dx != 0) facing = dx;
+    double step = rp_num(rl, "room.speed") * fmin(dt, 1.0 / 30);
+    if (dx != 0 && free_at(w, x + dx * step, y)) x += dx * step;
+    if (dy != 0 && free_at(w, x, y + dy * step)) y += dy * step;
+    rp_set_num(st, "walk.x", x); rp_set_num(st, "walk.y", y); rp_set_num(st, "walk.facing", facing);
+    rp_node *p = rp_node_at(w, "/objects/player");
+    if (p) { rp_set_num(p, "transform.x", x); rp_set_num(p, "transform.y", y); rp_set_num(p, "transform.sx", facing); }
+    rp_node *b = rp_node_at(w, "/objects/bananas");
+    if (b && !rp_bool(st, "walk.carrying") && fabs(rp_num(b, "transform.x") - x) < 12 && fabs(rp_num(b, "transform.y") - y) < 12) {
+        rp_set_str(st, "walk.carrying", "bananas");   // (carried: the fairy may have something to say about them)
+        rp_set_bool(st, "talk.known.bananas", true);
+        rp_remove(w, "/objects/bananas");
+    }
+}

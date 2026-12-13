@@ -1,0 +1,17 @@
+// hud: score, rows, level, best; the banner with the countdown after a game over
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state");
+    rp_set_str(rp_node_at(w, "/objects/hud/score"), "text.value", f"score {rp_int(s, \"state.score\")}".data());
+    rp_set_str(rp_node_at(w, "/objects/hud/rows"), "text.value", f"rows  {rp_int(s, \"state.lines\")}".data());
+    rp_set_str(rp_node_at(w, "/objects/hud/level"), "text.value", f"level {rp_int(s, \"state.level\")}".data());
+    rp_set_str(rp_node_at(w, "/objects/hud/best"), "text.value", f"best  {rp_int(s, \"state.best\")}".data());
+    rp_node *b = rp_node_at(w, "/objects/hud/banner");
+    if (!rp_bool(s, "state.over")) { rp_set_bool(b, "hidden", true); return; }
+    rp_unset(b, "hidden");
+    char text[64];
+    snprintf(text, sizeof text, "game over - again in %d", (int)ceil(rp_num(s, "state.timeout")));
+    rp_set_str(b, "text.value", text);
+    rp_set_num(b, "transform.x", -(double)strlen(text) * 8);
+}

@@ -1,0 +1,2 @@
+// the window's size in the game's units (its middle is 0, 0; x goes right, y down); title: "..." (none: the folder's name)
+{ w: 640, h: 360 }

@@ -1,0 +1,85 @@
+// player: runs, jumps (higher while jump's held; a moment after leaving an edge still counts), stopped by the
+// map's ground layer (rp_map_move), hurt by its hazard layer (lava: back to the start, as is falling off),
+// takes the gems on its items layer (rp_set_tile: the cell emptied) and goes through the door once it's there.
+// Sounds are sfxr's (assets/*.sfx). The keys are actions (config/actions.json5): keyboard or a pad.
+#import "replay"
+
+static void die(rp_world *w, rp_node *s, rp_node *rules, rp_node *map) {
+    rp_sound(w, "hurt", 0.7);
+    rp_set_int(s, "round.deaths", rp_int(s, "round.deaths") + 1);
+    double x, y;
+    rp_map_point(map, (int)rp_int(rules, "level.start[0]"), (int)rp_int(rules, "level.start[1]"), &x, &y);
+    rp_set_num(s, "round.x", x); rp_set_num(s, "round.y", y);
+    rp_set_num(s, "round.vx", 0); rp_set_num(s, "round.vy", 0); rp_set_num(s, "round.jumping", 0);
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *rules = rp_node_at(w, "/data/rules"), *map = rp_node_at(w, "/objects/level");
+    rp_node *me = rp_node_at(w, "/objects/player");
+    if (!s || !rules || !map || !me || !rp_bool(s, "round.started")) return;
+    if (rp_bool(s, "prefs.paused")) return;            // (the options menu's open: systems/menu)
+    const char *jh = rp_str(s, "prefs.jump");
+    double speed = rp_has(s, "prefs.speed") ? rp_num(s, "prefs.speed") : 1;
+    double jumpk = (!strcmp(jh, "Low") ? 0.8 : !strcmp(jh, "High") ? 1.15 : 1) * (!strcmp(rp_str(s, "prefs.code"), "fly") ? 1.3 : 1);
+    if (dt > 1.0 / 30) dt = 1.0 / 30;
+    rp_set_num(s, "round.time", rp_num(s, "round.time") + dt);
+    double x = rp_num(s, "round.x"), y = rp_num(s, "round.y"), vx = rp_num(s, "round.vx"), vy = rp_num(s, "round.vy");
+    double hw = rp_num(rules, "level.player.w") / 2, hh = rp_num(rules, "level.player.h") / 2;
+    if (!rp_bool(s, "round.won")) {
+        double run = rp_num(rules, "physics.run") * speed, accel = rp_num(rules, "physics.accel"), coyote = rp_num(rules, "physics.coyote");
+        double dir = rp_axis(w, "left", "right", 0);
+        if (dir != 0) {
+            vx = fmax(-run, fmin(run, vx + dir * accel * dt));
+            rp_set_int(s, "round.facing", dir > 0 ? 1 : -1);
+        } else {
+            double f = rp_num(rules, "physics.friction") * dt;
+            vx = fabs(vx) <= f ? 0 : vx - f * (vx > 0 ? 1 : -1);
+        }
+        double air = rp_bool(s, "round.on_ground") ? 0 : rp_num(s, "round.air") + dt;
+        double jumping = rp_num(s, "round.jumping");
+        if (rp_pressed(w, "jump", 0) && air <= coyote) {
+            vy = -rp_num(rules, "physics.jump") * jumpk; jumping = rp_num(rules, "physics.hold"); air = coyote + 1;
+            rp_sound(w, "jump", 0.5);
+        }
+        if (jumping > 0 && rp_action(w, "jump", 0) && vy < 0) jumping -= dt; else jumping = 0;
+        double g = rp_num(rules, "physics.gravity") * (jumping > 0 ? 0.5 : 1);   // (held: lighter, so higher)
+        vy = fmin(rp_num(rules, "physics.fall_max"), vy + g * dt);
+
+        int hit = rp_map_move(map, "ground", &x, &y, hw, hh, vx * dt, vy * dt);
+        int cw, ch, tile;
+        rp_map_size(map, &cw, &ch, &tile);
+        double left = rp_num(map, "transform.x"), top = rp_num(map, "transform.y");
+        if (x - hw < left) { x = left + hw; vx = 0; }               // (the sides are walls; above and below open)
+        if (x + hw > left + cw * tile) { x = left + cw * tile - hw; vx = 0; }
+        if (hit & 3) vx = 0;
+        if (hit & 4) { vy = 0; jumping = 0; }
+        if (hit & 8) vy = 0;
+        rp_set_bool(s, "round.on_ground", (hit & 8) != 0);
+        rp_set_num(s, "round.air", air); rp_set_num(s, "round.jumping", jumping);
+        rp_set_num(s, "round.x", x); rp_set_num(s, "round.y", y); rp_set_num(s, "round.vx", vx); rp_set_num(s, "round.vy", vy);
+
+        if (rp_map_solid(map, "hazard", x, y + 2, hw - 2, hh - 2) || y - hh > top + ch * tile) { die(w, s, rules, map); return; }
+        int x0, y0, x1, y1;                                         // the items under the player
+        rp_map_cell(map, x - hw - 4, y - hh - 4, &x0, &y0);
+        rp_map_cell(map, x + hw + 4, y + hh + 4, &x1, &y1);
+        for (int cy = y0; cy <= y1; cy++)
+            for (int cx = x0; cx <= x1; cx++) {
+                int t = rp_tile(map, "items", cx, cy);
+                if (t < 0) continue;
+                double mx, my;
+                rp_map_point(map, cx, cy, &mx, &my);
+                if (fabs(mx - x) >= hw + 6 || fabs(my - y) >= hh + 6) continue;
+                if (t == rp_int(rules, "level.gem")) {
+                    rp_set_tile(map, "items", cx, cy, -1);
+                    rp_set_int(s, "round.gems", rp_int(s, "round.gems") + 1);
+                    rp_sound(w, "coin", 0.6);
+                } else if (t == rp_int(rules, "level.door")) {
+                    rp_set_bool(s, "round.won", true); rp_set_num(s, "round.time", 0);
+                    rp_sound(w, "win", 0.7);
+                }
+            }
+    }
+    rp_set_num(me, "transform.x", floor(x + 0.5));
+    rp_set_num(me, "transform.y", floor(y + 0.5));
+    rp_set_num(me, "transform.sx", rp_int(s, "round.facing") < 0 ? -1 : 1);
+}

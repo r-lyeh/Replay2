@@ -1,0 +1,8 @@
+// hud: the coins taken, written when one is ("coin": systems/player)
+#import "replay"
+
+void on_event(rp_world *w, const char *name, const char *data) {
+    if (strcmp(name, "coin")) return;
+    int n = rp_int(rp_node_at(w, "/data/state"), "game.coins");
+    rp_set_str(rp_node_at(w, "/objects/hud/score"), "text.value", f"coins {n}".data());
+}

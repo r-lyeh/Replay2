@@ -1,0 +1,16 @@
+// fly: a node with a velocity moves, bounces off the arena's edges and points where it goes
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *ns[256];
+    int n = rp_query(w, "transform vel", ns, 256);
+    for (int i = 0; i < n; i++) {
+        double x = rp_num(ns[i], "transform.x"), y = rp_num(ns[i], "transform.y"), vx = rp_num(ns[i], "vel.x"), vy = rp_num(ns[i], "vel.y");
+        x += vx * dt; y += vy * dt;
+        if (x < -450 || x > 450) vx = -vx;
+        if (y < -280 || y > 280) vy = -vy;
+        rp_set_num(ns[i], "transform.x", x); rp_set_num(ns[i], "transform.y", y);
+        rp_set_num(ns[i], "vel.x", vx); rp_set_num(ns[i], "vel.y", vy);
+        rp_set_num(ns[i], "transform.r", atan2(vy, vx));
+    }
+}

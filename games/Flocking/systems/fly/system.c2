@@ -1,0 +1,49 @@
+// fly: the flock (assets/birds.flock: the flock plugin's, edit it while this plays and the birds change), stepped by
+// rp_flock with the rocks to fly round, the hawk to flee and, while the mouse is held, the pointer to head for.
+// Space: the hawk on / off; 1..5: birds, fish, bats, bees, sheep (the file's settings, then that kind)
+#import "replay"
+
+static const char *KINDS[5] = { "birds", "fish", "bats", "bees", "sheep" };
+static const int LOOKS[5][3] = { { 220, 230, 255 }, { 255, 170, 80 }, { 120, 100, 150 }, { 255, 220, 60 }, { 240, 240, 230 } };
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *fl = rp_node_at(w, "/objects/flock"), *hawk = rp_node_at(w, "/objects/hawk");
+    if (!s || !fl) return;
+    if (rp_key_pressed(w, "space", 0)) rp_set_bool(s, "state.hawk", !rp_bool(s, "state.hawk"));
+    for (int i = 0; i < 5; i++)
+        if (rp_key_pressed(w, f"{i + 1}".data(), 0)) { rp_set_str(s, "state.kind", KINDS[i]); rp_unset(fl, "boids"); }   // (a new flock of that kind)
+    const char *kind = rp_str(s, "state.kind");
+    int ki = 0;
+    for (int i = 0; i < 5; i++) if (!strcmp(kind, KINDS[i])) ki = i;
+    bool hawk_on = rp_bool(s, "state.hawk");
+    double hx = rp_num(s, "state.hx"), hy = rp_num(s, "state.hy");
+    if (hawk_on) {                        // the hawk: round the field, after the flock's middle
+        int n = rp_count(fl, "boids.b") / 5;
+        double cx = 0, cy = 0;
+        for (int i = 0; i < n; i++) { cx += rp_num(fl, f"boids.b[{i * 5}]".data()); cy += rp_num(fl, f"boids.b[{i * 5 + 1}]".data()); }
+        if (n) { cx /= n; cy /= n; }
+        double vx = rp_num(s, "state.hvx"), vy = rp_num(s, "state.hvy"), ax = cx - hx, ay = cy - hy, l = sqrt(ax * ax + ay * ay);
+        if (l > 0) { vx += ax / l * 120 * dt; vy += ay / l * 120 * dt; }
+        double v = sqrt(vx * vx + vy * vy);
+        if (v > 95) { vx = vx / v * 95; vy = vy / v * 95; }
+        hx += vx * dt; hy += vy * dt;
+        rp_set_num(s, "state.hvx", vx); rp_set_num(s, "state.hvy", vy); rp_set_num(s, "state.hx", hx); rp_set_num(s, "state.hy", hy);
+    }
+    char opts[512];
+    double mx = 0, my = 0;
+    bool goal = rp_mouse(w, 1, &mx, &my) && rp_key_down(w, "mouse left", 1);
+    int at = snprintf(opts, sizeof opts, "{ seed: %lld, obstacles: [", rp_int(s, "state.seed"));
+    int nr = rp_count(rp_node_at(w, "/data/rocks"), "list");
+    rp_node *rk = rp_node_at(w, "/data/rocks");
+    for (int i = 0; i < nr; i++) at += snprintf(opts + at, sizeof opts - at, "%s[%g, %g, %g]", i ? ", " : "", rp_num(rk, f"list[{i}][0]".data()), rp_num(rk, f"list[{i}][1]".data()), rp_num(rk, f"list[{i}][2]".data()));
+    at += snprintf(opts + at, sizeof opts - at, "]");
+    if (hawk_on) at += snprintf(opts + at, sizeof opts - at, ", predators: [[%g, %g]]", hx, hy);
+    if (goal) at += snprintf(opts + at, sizeof opts - at, ", goal: [%g, %g]", mx, my);
+    snprintf(opts + at, sizeof opts - at, " }");
+    rp_flock(fl, "birds.flock", ki ? kind : "", dt, opts);
+    for (int c = 0; c < 3; c++) rp_set_int(fl, f"color[{c}]".data(), LOOKS[ki][c]);
+    if (hawk) {
+        if (hawk_on) rp_unset(hawk, "hidden"); else rp_set_bool(hawk, "hidden", true);
+        rp_set_num(hawk, "transform.x", hx); rp_set_num(hawk, "transform.y", hy);
+    }
+}

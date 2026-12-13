@@ -1,0 +1,8 @@
+// a sprite animation (plugins/spriteanim): Sheet names its picture (beside it); drag its frames on it
+{
+  version: 2,
+  sheet: "",
+  anims: [
+    { name: "idle", frames: [] },
+  ],
+}

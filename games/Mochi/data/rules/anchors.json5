@@ -1,0 +1,9 @@
+{
+  carpet: { x: 0, y: 100, label: "the carpet" },
+  bed: { x: -342, y: 10, label: "the bed" },
+  table: { x: 0, y: -40, label: "the table" },
+  cushion: { x: 242, y: 65, label: "the panda cushion" },
+  left_edge: { x: -282, y: 125, label: "the left edge" },
+  right_edge: { x: 282, y: 125, label: "the right edge" },
+  plant: { x: -70, y: 60, label: "the plant" },
+}

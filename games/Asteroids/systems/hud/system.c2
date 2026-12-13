@@ -1,0 +1,57 @@
+// hud: the round's time top-centre, the record under it, each ship's time in its corner (in its colour; "AI"
+// when the computer flies it), the banner when the round is over
+#import "replay"
+
+// a HUD line: centred (or right-aligned, or left) at x
+static rp_node *text(rp_world *w, const char *path, const char *s, int align, double x) {
+    rp_node *n = rp_node_at(w, path);
+    if (!n) return NULL;
+    rp_set_str(n, "text[0]", s);
+    double size = rp_has(n, "text.size") ? rp_num(n, "text.size") : 1;
+    double width = (double)strlen(s) * 8 * size;           // (the 8x8 font: 8 px a character)
+    if (align == 1) rp_set_num(n, "transform.x", x - width / 2);
+    else if (align == 2) rp_set_num(n, "transform.x", x - width);
+    return n;
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *rules = rp_node_at(w, "/data/rules");
+    char line[128];
+    snprintf(line, sizeof line, "%.1f", rp_num(s, "time"));
+    text(w, "/objects/hud/timer", line, 1, 0);
+    double rt = rp_num(s, "record.time");
+    if (rt > 0) snprintf(line, sizeof line, "record %.1f s  %s", rt, rp_str(s, "record.who"));
+    else snprintf(line, sizeof line, "no record yet");
+    text(w, "/objects/hud/record", line, 1, 0);
+    for (int p = 1; p <= 2; p++) {
+        rp_node *sh = rp_node_at(w, f"/objects/ship{p}".data());
+        if (!sh) continue;
+        snprintf(line, sizeof line, "P%d%s  %.1f", p, rp_player(w, p) ? "" : " AI", rp_num(sh, "ship.time"));
+        rp_node *n = text(w, f"/objects/hud/p{p}".data(), line, p == 1 ? 0 : 2, rp_num(rules, "arena.w") / 2 - 16);
+        if (n) {
+            for (int i = 0; i < 3; i++) rp_set_int(n, f"color[{i}]".data(), rp_int(sh, f"image.color[{i}]".data()));
+            rp_set_int(n, "color[3]", rp_bool(sh, "ship.alive") ? 255 : 110);
+        }
+    }
+    rp_node *help = rp_node_at(w, "/objects/hud/help");
+    bool over = rp_bool(s, "over");
+    if (help) { if (rp_num(s, "time") > 5 || over) rp_set_bool(help, "hidden", true); else rp_unset(help, "hidden"); }
+
+    rp_node *b = rp_node_at(w, "/objects/hud/banner");
+    if (!b) return;
+    if (!over) { rp_set_bool(b, "hidden", true); return; }
+    const char *winner = rp_str(s, "winner");
+    if (!*winner) snprintf(line, sizeof line, "a draw: %.1f s", rp_num(s, "best"));
+    else snprintf(line, sizeof line, "%s wins: %.1f s", winner, rp_num(s, "best"));
+    text(w, "/objects/hud/banner", line, 1, 0);
+    rp_set_num(b, "transform.y", -40);
+    rp_node *win = *winner ? rp_node_at(w, f"/objects/ship{winner + 1}".data()) : NULL;
+    for (int i = 0; i < 3; i++) rp_set_int(b, f"color[{i}]".data(), win ? rp_int(win, f"image.color[{i}]".data()) : 240);
+    rp_unset(b, "hidden");
+    double after = rp_has(rules, "restart_after") ? rp_num(rules, "restart_after") : 6;
+    double left = fmax(0, after - rp_num(s, "wait"));
+    bool record = rp_int(s, "record.round") == rp_int(s, "round");
+    snprintf(line, sizeof line, "%sagain in %d", record ? "a new record!   " : "", (int)ceil(left));
+    rp_node *cd = text(w, "/objects/hud/banner/countdown", line, 1, 0);
+    if (cd) rp_set_num(cd, "transform.x", rp_num(cd, "transform.x") - rp_num(b, "transform.x"));   // (a child: relative to the banner)
+}

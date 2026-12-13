@@ -1,0 +1,15 @@
+// shots: fly straight, and go away when their life runs out or they leave the arena
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *all = rp_node_at(w, "/entities/shots");
+    if (!all) return;
+    rp_node *ns[512];
+    int n = rp_children(w, all, ns, 512);
+    for (int i = 0; i < n; i++) {
+        double x = rp_num(ns[i], "transform.x") + rp_num(ns[i], "move.x") * dt, y = rp_num(ns[i], "transform.y") + rp_num(ns[i], "move.y") * dt;
+        double life = rp_num(ns[i], "shot.life") - dt;
+        rp_set_num(ns[i], "transform.x", x); rp_set_num(ns[i], "transform.y", y); rp_set_num(ns[i], "shot.life", life);
+        if (life <= 0 || fabs(x) > 480 || fabs(y) > 300) rp_remove(w, rp_path(ns[i]));
+    }
+}

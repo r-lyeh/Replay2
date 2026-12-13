@@ -1,0 +1,14 @@
+// debug: each moving node's velocity as an arrow on the dev overlay (nothing in a standalone game)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *ns[256];
+    int n = rp_query(w, "transform vel", ns, 256);
+    for (int i = 0; i < n; i++) {
+        double x = rp_num(ns[i], "transform.x"), y = rp_num(ns[i], "transform.y");
+        double tx = x + rp_num(ns[i], "vel.x") * 0.5, ty = y + rp_num(ns[i], "vel.y") * 0.5, a = atan2(ty - y, tx - x);
+        rp_debug_line2d(w, x, y, tx, ty, 1, 0.82, 0.25);
+        rp_debug_line2d(w, tx, ty, tx - cos(a - 0.5) * 8, ty - sin(a - 0.5) * 8, 1, 0.82, 0.25);
+        rp_debug_line2d(w, tx, ty, tx - cos(a + 0.5) * 8, ty - sin(a + 0.5) * 8, 1, 0.82, 0.25);
+    }
+}

@@ -1,0 +1,304 @@
+// review: a world's review (Replay's runtime/review.lua, with a panel of its own): games have authors, changes are
+// proposals, admins review them, signed with your key (Ed25519). It opens <world>.review/game.review (Plugins >
+// Online > Review > This world's review); the folder is made only when you author the world.
+//   Your key: Make my key writes replay.key beside the editor (once). Your public key is what others see.
+//   Author it: the world as it is now, its first version, you its author.
+//   Propose: what changed since the version accepted, a file in proposals/ with your note, signed.
+//   An admin (admins.txt beside the editor, or REPLAY_ADMINS) who isn't an author: Accept or Reject, with a note.
+//   Update: an accepted proposal from the version you have, taken (its result checked first).
+// Nothing is written but by those buttons.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { PROPS = 64 };
+
+typedef struct prop {
+    char file[1400], name[160];
+    char note[512], author[65], to[33];
+    int nfiles;
+    review_status st;
+} prop;
+
+typedef struct rdoc {
+    char path[1400], world[1400], rdir[1400];
+    char pk[65];                          // your key's public half ("": none yet)
+    bool admin, authored, authors_ok, author;
+    char accepted[33], now[33];           // the version accepted, the world's now
+    int nworld, nhistory;
+    char authors[4][65];
+    int nauthors, need;
+    char *changes;                        // since the version accepted ("+ path" lines)
+    int nchanges;
+    prop p[PROPS];
+    int np, sel;
+    char note[512], rnote[256];           // a proposal's, a review's
+    char msg[300];
+    bool msg_bad;
+} rdoc;
+
+const char *files(void) { return "review"; }
+const char *title(void) { return "Review"; }
+const char *category(void) { return "Online"; }
+
+static void say(rdoc *d, bool bad, const char *m) { snprintf(d->msg, sizeof d->msg, "%s", m); d->msg_bad = bad; }
+static const char *short_pk(const char *pk) { static char s[4][12]; static int k; k = (k + 1) % 4; snprintf(s[k], sizeof s[k], "%.8s", pk && *pk ? pk : "?"); return s[k]; }
+
+static const char *str_of(const value *o, const char *k) { const value *v = value_get(o, k); return v && v->kind == V_STR ? v->s : ""; }
+
+static void refresh(rdoc *d) {            // everything read again (nothing written)
+    d->pk[0] = 0;
+    review_key(d->pk);
+    d->admin = d->pk[0] && review_is_admin(d->pk);
+    review_version(d->world, d->now, &d->nworld);
+    d->authored = false; d->author = false; d->nauthors = 0; d->nhistory = 0; d->need = 1; d->accepted[0] = 0;
+    int len = 0;
+    char *t = ed_read_file(d->path, &len);
+    if (t) {
+        value m;
+        char err[200];
+        if (value_parse(t, &m, err, sizeof err) && m.kind == V_OBJ) {
+            d->authored = true;
+            snprintf(d->accepted, sizeof d->accepted, "%s", str_of(&m, "version"));
+            const value *a = value_get(&m, "authors");
+            for (int i = 0; a && a->kind == V_LIST && i < a->count && d->nauthors < 4; i++)
+                if (a->items[i].kind == V_STR) {
+                    snprintf(d->authors[d->nauthors++], 65, "%s", a->items[i].s);
+                    if (d->pk[0] && !strcmp(a->items[i].s, d->pk)) d->author = true;
+                }
+            const value *h = value_get(&m, "history");
+            d->nhistory = h && h->kind == V_LIST ? h->count : 0;
+            const value *nd = value_get(&m, "need");
+            if (nd && nd->kind == V_NUM && nd->n >= 1) d->need = (int)nd->n;
+            value_free(&m);
+        }
+        ed_free(t);
+    }
+    d->authors_ok = d->authored && review_authors_ok(d->world);
+    if (d->changes) ed_free(d->changes);
+    d->changes = d->authored ? review_changes(d->world, &d->nchanges) : NULL;
+    if (!d->changes) d->nchanges = 0;
+    char pdir[1500], keep[160];
+    snprintf(keep, sizeof keep, "%s", d->sel >= 0 && d->sel < d->np ? d->p[d->sel].name : "");
+    snprintf(pdir, sizeof pdir, "%s/proposals", d->rdir);
+    d->np = 0;
+    char *names = ed_list_files(pdir, "json5");
+    for (char *s = names; s && *s && d->np < PROPS;) {
+        char *e = strchr(s, '\n');
+        int l = e ? (int)(e - s) : (int)strlen(s);
+        prop *p = &d->p[d->np];
+        memset(p, 0, sizeof *p);
+        snprintf(p->name, sizeof p->name, "%.*s", l, s);
+        snprintf(p->file, sizeof p->file, "%s/%s", pdir, p->name);
+        char *pt = ed_read_file(p->file, &len);
+        if (pt) {
+            value v;
+            char err[200];
+            if (value_parse(pt, &v, err, sizeof err) && v.kind == V_OBJ) {
+                snprintf(p->note, sizeof p->note, "%s", str_of(&v, "note"));
+                snprintf(p->author, sizeof p->author, "%s", str_of(&v, "author"));
+                snprintf(p->to, sizeof p->to, "%s", str_of(&v, "to"));
+                const value *f = value_get(&v, "files");
+                p->nfiles = f && f->kind == V_OBJ ? f->count : 0;
+                value_free(&v);
+            }
+            ed_free(pt);
+        }
+        review_status_of(d->world, p->file, &p->st);
+        d->np++;
+        s = e ? e + 1 : s + l;
+    }
+    if (names) ed_free(names);
+    d->sel = -1;
+    for (int i = 0; i < d->np; i++) if (!strcmp(d->p[i].name, keep)) d->sel = i;
+    if (d->sel < 0 && d->np) d->sel = d->np - 1;
+}
+
+void *open(const char *path) {
+    rdoc *d = calloc(1, sizeof *d);
+    snprintf(d->path, sizeof d->path, "%s", path);
+    snprintf(d->rdir, sizeof d->rdir, "%s", path);   // .../Pong.review/game.review -> .../Pong.review -> .../Pong
+    char *s = strrchr(d->rdir, '/'), *b = strrchr(d->rdir, '\\');
+    if (b > s) s = b;
+    if (s) *s = 0;
+    snprintf(d->world, sizeof d->world, "%s", d->rdir);
+    int l = (int)strlen(d->world);
+    if (l > 7 && !strcmp(d->world + l - 7, ".review")) d->world[l - 7] = 0;
+    d->sel = -1;
+    refresh(d);
+    return d;
+}
+void close(void *p) { rdoc *d = p; if (d->changes) ed_free(d->changes); free(d); }
+
+static void line(ux *x, const char *label, const char *value, const char *tip) { ux_prop_tip(x, tip); ux_prop_label(x, label, value); }
+
+static void you(ux *x, rdoc *d) {          // your key, whether you're an admin
+    bool open = true;
+    if (!ux_group_begin(x, "You", &open)) return;
+    if (d->pk[0]) {
+        char v[96];
+        snprintf(v, sizeof v, "%s%s", short_pk(d->pk), d->admin ? "  (an admin)" : "");
+        line(x, "Key", v, "Your public key's first digits (replay.key beside the editor holds its seed: keep it, share it with nobody)");
+    } else {
+        ux_paragraph(x, "No key yet. A key signs what you author, propose and review: it's made once, in replay.key beside the editor.", UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT2);
+        if (ux_button(x, "Make my key")) {
+            char err[300];
+            if (review_make_key(d->pk, err, sizeof err)) { say(d, false, "Your key is made (replay.key beside the editor)"); refresh(d); }
+            else say(d, true, err);
+        }
+    }
+    ux_group_end(x);
+}
+
+static void world_group(ux *x, rdoc *d) {   // the world: its version, its authors; Author it
+    bool open = true;
+    if (!ux_group_begin(x, "This world", &open)) return;
+    char v[96];
+    snprintf(v, sizeof v, "%.12s  (%d files)", d->now, d->nworld);
+    line(x, "Now", v, "The world's version now: a hash of its files");
+    if (!d->authored) {
+        ux_paragraph(x, "Not authored yet: author it and its version now is the first one accepted, you its author.", UX_REGULAR, ux_get_theme(x)->text_sm, UX_TEXT2);
+        if (d->pk[0] && ux_button(x, "Author it")) {
+            char err[300];
+            if (review_author(d->world, err, sizeof err)) { say(d, false, "Authored: its first version"); refresh(d); }
+            else say(d, true, err);
+        }
+    } else {
+        snprintf(v, sizeof v, "%.12s  (%d in its history)", d->accepted, d->nhistory);
+        line(x, "Accepted", v, "The version accepted last: proposals start from it");
+        char a[300] = "";
+        for (int i = 0; i < d->nauthors; i++) { if (i) strcat(a, ", "); strcat(a, short_pk(d->authors[i])); }
+        if (d->author) strcat(a, "  (you)");
+        line(x, "Authors", a, d->authors_ok ? "Its authors, signed by the first" : "Its authors: their signature isn't good");
+        snprintf(v, sizeof v, "%d admin%s", d->need, d->need == 1 ? "" : "s");
+        line(x, "Accepted by", v, "How many admins' accepts a proposal needs");
+    }
+    ux_group_end(x);
+}
+
+static void changes_group(ux *x, rdoc *d) {   // what changed since the version accepted; Propose
+    if (!d->authored) return;
+    bool open = true;
+    char t[64];
+    snprintf(t, sizeof t, "Changes (%d)", d->nchanges);
+    if (!ux_group_begin(x, t, &open)) return;
+    const ux_theme *th = ux_get_theme(x);
+    if (!d->nchanges) ux_paragraph(x, "None since the version accepted.", UX_REGULAR, th->text_sm, UX_TEXT3);
+    else {
+        int shown = 0;
+        for (char *s = d->changes; *s && shown < 40; shown++) {
+            char *e = strchr(s, '\n');
+            char l[600];
+            snprintf(l, sizeof l, "%.*s", e ? (int)(e - s) : (int)strlen(s), s);
+            ux_text(x, l, UX_MONO, th->text_sm, l[0] == '+' ? UX_SUCCESS : l[0] == '-' ? UX_DANGER : UX_WARNING);
+            s = e ? e + 1 : s + strlen(s);
+        }
+        if (d->nchanges > 40) { char m[40]; snprintf(m, sizeof m, "... %d more", d->nchanges - 40); ux_text(x, m, UX_REGULAR, th->text_sm, UX_TEXT3); }
+        ux_prop_tip(x, "What the proposal is about: whoever reviews it reads this");
+        ux_prop_text(x, "Note", d->note, sizeof d->note);
+        if (d->pk[0] && ux_button(x, "Propose")) {
+            char err[300], out[1500];
+            if (review_propose(d->world, d->note, out, sizeof out, err, sizeof err)) { say(d, false, "Proposed: a file in proposals/ (send it to an admin)"); d->note[0] = 0; d->sel = -1; refresh(d); d->sel = d->np - 1; }
+            else say(d, true, err);
+        }
+    }
+    ux_group_end(x);
+}
+
+static const char *state_of(const rdoc *d, const prop *p) {   // (taken: accepted, and the version accepted now its result)
+    if (!p->st.sig_ok) return "bad signature";
+    if (p->st.accepted) return !p->st.from_here && !strcmp(p->to, d->accepted) ? "taken" : "accepted";
+    return p->st.rejected ? "rejected" : "waiting";
+}
+
+static void proposals_group(ux *x, rdoc *d) {   // the proposals: pick one, its note; Accept, Reject; Update
+    if (!d->authored) return;
+    bool open = true;
+    char t[64];
+    snprintf(t, sizeof t, "Proposals (%d)", d->np);
+    if (!ux_group_begin(x, t, &open)) return;
+    const ux_theme *th = ux_get_theme(x);
+    if (!d->np) ux_paragraph(x, "None yet: proposals are files in proposals/ of the review folder (yours, or ones sent to you).", UX_REGULAR, th->text_sm, UX_TEXT3);
+    bool any_update = false;
+    for (int i = 0; i < d->np; i++) {
+        prop *p = &d->p[i];
+        char label[200], note[120];
+        snprintf(label, sizeof label, "%.40s", p->note[0] ? p->note : "(no note)");
+        snprintf(note, sizeof note, "%s%s, %s", short_pk(p->author), p->st.mine ? " (you)" : "", state_of(d, p));
+        if (ux_item_note(x, label, note, i == d->sel)) d->sel = i;
+        if (p->st.accepted && p->st.from_here) any_update = true;
+    }
+    if (d->sel >= 0 && d->sel < d->np) {
+        prop *p = &d->p[d->sel];
+        ux_separator(x);
+        char v[120];
+        line(x, "Note", p->note[0] ? p->note : "(none)", "The proposer's note");
+        snprintf(v, sizeof v, "%s%s", short_pk(p->author), p->st.mine ? "  (you)" : "");
+        line(x, "By", v, "Who proposed it (its signature checked)");
+        snprintf(v, sizeof v, "%d file%s", p->nfiles, p->nfiles == 1 ? "" : "s");
+        line(x, "Changes", v, "The files it writes or removes");
+        snprintf(v, sizeof v, "%s: %d accept%s, %d reject%s", state_of(d, p), p->st.accepts, p->st.accepts == 1 ? "" : "s", p->st.rejects, p->st.rejects == 1 ? "" : "s");
+        line(x, "State", v, "Admins' reviews (an author's own don't count)");
+        if (!p->st.from_here && strcmp(p->to, d->accepted)) line(x, "From", "another version", "It starts from a version that isn't the one accepted now: it can't be taken");
+        if (p->st.can_review) {
+            ux_prop_tip(x, "Why: the proposer reads it");
+            ux_prop_text(x, "Review note", d->rnote, sizeof d->rnote);
+            ui2d_rect r = ux_row(x, th->row);
+            ui2d_rect a = ux_cut(&r, 0, ux_button_w(x, UX_ICON_THUMBS_UP, "Accept"), 6);
+            ui2d_rect b = ux_cut(&r, 0, ux_button_w(x, UX_ICON_THUMBS_DOWN, "Reject"), 6);
+            int verdict = -1;
+            if (ux_button_in(x, a, "accept", UX_ICON_THUMBS_UP, "Accept", UX_SUCCESS, true, true)) verdict = 1;
+            if (ux_button_in(x, b, "reject", UX_ICON_THUMBS_DOWN, "Reject", UX_DANGER, false, true)) verdict = 0;
+            if (verdict >= 0) {
+                char err[300];
+                if (review_review(d->world, p->file, verdict == 1, d->rnote, err, sizeof err)) { say(d, false, verdict ? "Accepted (signed)" : "Rejected (signed)"); d->rnote[0] = 0; refresh(d); }
+                else say(d, true, err);
+            }
+        }
+        if (ux_button(x, "Open its file")) ed_code_goto(p->file, 1);
+    }
+    if (any_update) {
+        ux_separator(x);
+        if (d->nchanges) ux_paragraph(x, "An accepted proposal waits: propose your own changes or take them back to update.", UX_REGULAR, th->text_sm, UX_WARNING);
+        else if (ux_button(x, "Update")) {
+            char err[300];
+            if (review_update(d->world, err, sizeof err)) { say(d, false, "Updated: the accepted proposal taken (reopen the world to see it)"); refresh(d); }
+            else say(d, true, err);
+        }
+    }
+    ux_group_end(x);
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    rdoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    ui2d_rect rb = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_REFRESH_CW, "Refresh"), 10);
+    if (ux_button_in(x, rb, "refresh", UX_ICON_REFRESH_CW, "Refresh", UX_TEXT, false, true)) { refresh(d); say(d, false, ""); }
+    if (d->msg[0]) ux_text_in(x, bar, d->msg, UX_REGULAR, th->text_sm, th->c[d->msg_bad ? UX_DANGER : UX_TEXT2], -1);
+    ui2d_rect col = area;
+    if (col.w > 620) { col.x += (col.w - 620) * 0.5f; col.w = 620; }
+    ux_column_begin(x, col);
+    ux_scroll_begin(x, "review", col);
+    you(x, d);
+    world_group(x, d);
+    changes_group(x, d);
+    proposals_group(x, d);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    return false;                         // (its buttons write: nothing to save)
+}
+
+void menu_ux(ux *x) {                     // its items in the Plugins menu
+    if (ux_menu_item(x, "This world's review", UX_ICON_SHIELD)) {
+        char f[1500];
+        ed_review_file(f, sizeof f);
+        ed_open(f);
+    }
+}
+
+void doc_menu_ux(ux *x, void *p) {        // its items in the Plugins menu, its review in view
+    rdoc *d = p;
+    if (ux_menu_item(x, "Refresh", UX_ICON_REFRESH_CW)) refresh(d);
+    if (ux_menu_item(x, "Show the review folder", UX_ICON_FOLDER_OPEN)) { char u[1500]; snprintf(u, sizeof u, "file://%s", d->rdir); ed_open_url(u); }
+}

@@ -1,0 +1,21 @@
+{
+  world: "coins3d",
+  ticks: 1800,
+  hash: "69759640a25af4d5",
+  inputs: [
+    [10, "w", true, 1],
+    [70, "w", false, 1],
+    [70, "a", true, 1],
+    [150, "a", false, 1],
+    [150, "w", true, 1],
+    [260, "w", false, 1],
+    [260, "d", true, 1],
+    [420, "d", false, 1],
+    [420, "s", true, 1],
+    [520, "s", false, 1],
+    [520, "a", true, 1],
+    [640, "a", false, 1],
+    [640, "w", true, 1],
+    [760, "w", false, 1],
+  ],
+}

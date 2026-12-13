@@ -1,0 +1,28 @@
+// camera: after the fox, a little of the way each tick; the trees between them go see-through
+#import "replay"
+
+static void see_through(rp_world *w, const char *which, double x, double z) {
+    rp_node *ns[128];
+    int n = rp_select(w, which, ns, 128);
+    for (int i = 0; i < n; i++) {
+        if (!rp_has(ns[i], "billboard")) continue;
+        double dz = rp_num(ns[i], "transform3d.z") - z, dx = fabs(rp_num(ns[i], "transform3d.x") - x);
+        bool before = dz > 0.1 && dz < 11 && dx < 2.6;
+        if (before != rp_has(ns[i], "before")) {   // (written only as it changes)
+            if (before) rp_set_bool(ns[i], "before", true); else rp_unset(ns[i], "before");
+            rp_set_json(ns[i], "billboard.color", before ? "[255, 255, 255, 70]" : "[255, 255, 255, 255]");
+        }
+    }
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *v = rp_node_at(w, "/objects/view"), *fox = rp_node_at(w, "/objects/view/fox");
+    if (!v || !fox) return;
+    double k = fmin(1, dt * 4), x = rp_num(v, "camera3d.at[0]"), z = rp_num(v, "camera3d.at[2]");
+    x += (rp_num(fox, "transform3d.x") * 0.85 - x) * k;
+    z += (rp_num(fox, "transform3d.z") * 0.85 - z) * k;
+    rp_set_num(v, "camera3d.at[0]", x); rp_set_num(v, "camera3d.at[2]", z);
+    rp_set_num(v, "camera3d.eye[0]", x); rp_set_num(v, "camera3d.eye[2]", z + 11);
+    see_through(w, "/objects/view/trees/*", rp_num(fox, "transform3d.x"), rp_num(fox, "transform3d.z"));
+    see_through(w, "/objects/view/edge/*", rp_num(fox, "transform3d.x"), rp_num(fox, "transform3d.z"));
+}

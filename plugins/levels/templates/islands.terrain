@@ -1,0 +1,18 @@
+// a terrain (plugins/levels): its settings; Write map makes the tile map beside it
+{
+  seed: 7,
+  w: 96,
+  h: 64,
+  scale: 20,
+  octaves: 5,
+  island: true,
+  water: 0.38,
+  beach: 0.04,
+  hills: 0.72,
+  snow: 0.86,
+  dry: 0.2,
+  trees: 0.35,
+  flowers: 0.05,
+  shores: true,
+  output: "islands.tmap",
+}

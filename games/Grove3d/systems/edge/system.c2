@@ -1,0 +1,31 @@
+// edge: the fence and the trees round the grove, made once: the same every time (their places from sines, not from a clock)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    if (rp_node_at(w, "/objects/view/edge")) return;
+    char at[48], what[256];
+    for (int s = 0; s < 4; s++) {         // (a side: its two rails, its posts)
+        double c = s % 2 ? 0 : 1, d = s < 2 ? 1 : -1;
+        for (int k = 0; k < 2; k++) {
+            snprintf(at, sizeof at, "/objects/view/edge/rail%d%d", s, k);
+            snprintf(what, sizeof what, "{ mesh: { value: \"cube\", color: [150, 112, 74] }, transform3d: { x: %g, y: %g, z: %g, sx: %g, sy: 0.12, sz: %g } }",
+                     (1 - c) * d * 10.9, 0.32 + k * 0.34, c * d * 10.9, c ? 21.8 : 0.08, c ? 0.08 : 21.8);
+            rp_spawn(w, at, what);
+        }
+        for (int i = 0; i < 10; i++) {
+            double t = -10.9 + 2.18 * i;
+            snprintf(at, sizeof at, "/objects/view/edge/post%d%d", s, i);
+            snprintf(what, sizeof what, "{ mesh: { value: \"cube\", color: [122, 88, 58] }, transform3d: { x: %g, y: 0.42, z: %g, sx: 0.2, sy: 0.84, sz: 0.2 } }",
+                     c ? t * d : d * 10.9, c ? d * 10.9 : -t * d);
+            rp_spawn(w, at, what);
+        }
+    }
+    for (int i = 0; i < 44; i++) {        // (the trees: outside it)
+        double a = 6.2832 * i / 44, r = (13.4 + 1.3 * sin(i * 2.4)) / fmax(fabs(cos(a)), fabs(sin(a))), h = 4.4 + sin(i * 5.1);
+        r = fmin(r, 17);
+        snprintf(at, sizeof at, "/objects/view/edge/t%d", i);
+        snprintf(what, sizeof what, "{ billboard: { image: \"/assets/%s.png\", h: %.2f, upright: true, anchor: \"bottom\", smooth: false }, transform3d: { x: %.2f, z: %.2f } }",
+                 i % 3 ? "pine" : "oak", h, cos(a) * r, sin(a) * r);
+        rp_spawn(w, at, what);
+    }
+}

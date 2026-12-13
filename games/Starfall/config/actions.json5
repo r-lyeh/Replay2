@@ -1,0 +1,8 @@
+{
+  left: ["a", "left", "pad left"],
+  right: ["d", "right", "pad right"],
+  up: ["w", "up", "pad up"],
+  down: ["s", "down", "pad down"],
+  fire: ["space", "z", "pad a", "pad rt"],
+  again: ["space", "return", "r", "pad a", "pad start"],
+}

@@ -1,0 +1,1 @@
+{ left: ["left", "a", "pad left"], right: ["right", "d", "pad right"], hop: ["space", "up", "w", "pad a"] }

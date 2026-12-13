@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Components</title>
+<meta name="description" content="Every building block of the Replay² site, with its markup. Sample data only.">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site-config.js"></script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<header data-site></header>
+
+<div class="page">
+<div class="docs">
+  <aside class="side" data-side></aside>
+
+  <main class="doc">
+    <div class="crumbs"><a href="index.html">replay²</a> / site / components</div>
+    <h1>Components</h1>
+    <p class="lead">Every building block of this site, each above the markup that makes it.
+      <span class="tag ghost">sample data</span> nothing on this page is real.</p>
+
+    <h2>text</h2>
+    <p>Body text, <strong>strong</strong>, <em>emphasis</em>, <a href="#text">a link</a>, <code>inline code</code>,
+      <kbd>Ctrl</kbd> <kbd>S</kbd>, <span class="dim">.dim</span>, <span class="dimmer">.dimmer</span>,
+      <span class="accent">.accent</span>.</p>
+<pre><code class="lang-html">&lt;strong&gt; &lt;em&gt; &lt;a&gt; &lt;code&gt; &lt;kbd&gt;  &lt;span class="dim|dimmer|accent"&gt;</code></pre>
+
+    <h2>tags, chips, stamps</h2>
+    <p><span class="tag">tag</span> <span class="tag ghost">tag ghost</span>
+      <span class="chip">chip</span> <span class="chip on"><span class="dot live"></span><b>M6</b> chip on</span>
+      <span class="chip"><span class="dot"></span>ok</span> <span class="chip"><span class="dot wait"></span>warn</span>
+      <span class="chip"><span class="dot fail"></span>bad</span> <span class="chip"><span class="dot off"></span>off</span>
+      &nbsp; <span class="stamp">stamp</span></p>
+<pre><code class="lang-html">&lt;span class="tag"&gt;tag&lt;/span&gt;  &lt;span class="tag ghost"&gt;…&lt;/span&gt;
+&lt;span class="chip on"&gt;&lt;span class="dot live"&gt;&lt;/span&gt;&lt;b&gt;M6&lt;/b&gt; label&lt;/span&gt;   dot: (ok) wait fail off, + live to pulse
+&lt;span class="stamp"&gt;work in progress&lt;/span&gt;</code></pre>
+
+    <h2>redacted</h2>
+    <p>Text still to come: <span class="redact" style="width:18ch"></span>, or a block:</p>
+    <span class="redact redact-block"></span>
+<pre><code class="lang-html">&lt;span class="redact" style="width:18ch"&gt;&lt;/span&gt;
+&lt;span class="redact redact-block"&gt;&lt;/span&gt;</code></pre>
+
+    <h2>command and tabs</h2>
+    <div class="tabs">
+      <div class="tab-bar"><button data-tab="a" data-default>windows</button><button data-tab="b">linux</button></div>
+      <div class="tab-panel" data-tab="a"><div class="cmd"><span class="prompt">&gt;</span><code>Make.bat release</code></div></div>
+      <div class="tab-panel" data-tab="b"><div class="cmd"><span class="prompt">$</span><code>make release</code></div></div>
+    </div>
+<pre><code class="lang-html">&lt;div class="tabs"&gt;
+  &lt;div class="tab-bar"&gt;&lt;button data-tab="a" data-default&gt;windows&lt;/button&gt;&lt;button data-tab="b"&gt;linux&lt;/button&gt;&lt;/div&gt;
+  &lt;div class="tab-panel" data-tab="a"&gt;&lt;div class="cmd"&gt;&lt;span class="prompt"&gt;&amp;gt;&lt;/span&gt;&lt;code&gt;Make.bat&lt;/code&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;div class="tab-panel" data-tab="b"&gt;…&lt;/div&gt;
+&lt;/div&gt;</code></pre>
+
+    <h2>code</h2>
+    <div class="code">
+      <div class="code-head"><span>example.c2</span><span>c²</span></div>
+<pre><code class="lang-c2">#import "replay"
+// a comment
+void tick(rp_world *w, double dt) {
+    if (rp_key_pressed(w, "space", 0)) rp_emit(w, "jump", "{ h: 2.5 }");
+}</code></pre>
+    </div>
+<pre><code class="lang-html">&lt;div class="code"&gt;&lt;div class="code-head"&gt;&lt;span&gt;file.c2&lt;/span&gt;&lt;/div&gt;
+&lt;pre&gt;&lt;code class="lang-c2"&gt;…&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+languages: lang-c lang-c2 lang-json5 (C colours)  lang-sh lang-bat (shell)  anything else: plain</code></pre>
+    <div class="compare">
+      <div class="code"><div class="code-head"><span>before</span></div><pre><code class="lang-c">x = x + 1;</code></pre></div>
+      <div class="code"><div class="code-head"><span>after</span></div><pre><code class="lang-c">x++;</code></pre></div>
+    </div>
+<pre><code class="lang-html">&lt;div class="compare"&gt; two .code blocks &lt;/div&gt;</code></pre>
+
+    <h2>callouts</h2>
+    <div class="note"><p>A note.</p></div>
+    <div class="tip"><p>A tip.</p></div>
+    <div class="warn"><p>Something to be careful about.</p></div>
+<pre><code class="lang-html">&lt;div class="note|tip|warn"&gt;&lt;p&gt;…&lt;/p&gt;&lt;/div&gt;</code></pre>
+
+    <h2>cards</h2>
+    <div class="grid c3">
+      <div class="card"><h3><span class="n">01</span>card</h3><p>Rule on top, text below.</p></div>
+      <div class="card boxed"><h3>boxed</h3><p>With a frame.</p></div>
+      <a class="card" href="#cards"><h3>a link card</h3><p>The whole card is a link.</p></a>
+    </div>
+<pre><code class="lang-html">&lt;div class="grid c2|c3|c4"&gt;
+  &lt;div class="card [boxed]"&gt;&lt;h3&gt;&lt;span class="n"&gt;01&lt;/span&gt;title&lt;/h3&gt;&lt;p&gt;…&lt;/p&gt;&lt;/div&gt;
+  &lt;a class="card" href="…"&gt;…&lt;/a&gt;
+&lt;/div&gt;</code></pre>
+
+    <h2>numbers</h2>
+    <div class="stats">
+      <div class="stat"><span class="v">1024</span><span class="k">sample number</span></div>
+      <div class="stat"><span class="v">60</span><span class="k">sample number</span></div>
+      <div class="stat"><span class="v">3.2×</span><span class="k">sample number</span></div>
+    </div>
+<pre><code class="lang-html">&lt;div class="stats"&gt;&lt;div class="stat"&gt;&lt;span class="v"&gt;60&lt;/span&gt;&lt;span class="k"&gt;label&lt;/span&gt;&lt;/div&gt;…&lt;/div&gt;</code></pre>
+
+    <h3>bars</h3>
+    <div class="bars">
+      <div class="bars-head"><span>case</span><span>sample values</span><span class="val">value</span></div>
+      <div class="bar" style="--v:.92"><span class="lbl">first</span><span class="track"></span><span class="val">9.2 ms</span></div>
+      <div class="bar" style="--v:.55"><span class="lbl">second</span><span class="track"></span><span class="val">5.5 ms</span></div>
+      <div class="bar alt" style="--v:.31"><span class="lbl">third (alt)</span><span class="track"></span><span class="val">3.1 ms</span></div>
+    </div>
+<pre><code class="lang-html">&lt;div class="bars"&gt;
+  &lt;div class="bars-head"&gt;&lt;span&gt;case&lt;/span&gt;&lt;span&gt;&lt;/span&gt;&lt;span class="val"&gt;value&lt;/span&gt;&lt;/div&gt;
+  &lt;div class="bar [alt]" style="--v:.55"&gt;&lt;span class="lbl"&gt;name&lt;/span&gt;&lt;span class="track"&gt;&lt;/span&gt;&lt;span class="val"&gt;5.5 ms&lt;/span&gt;&lt;/div&gt;
+&lt;/div&gt;     --v is 0..1: the bar's share of the track</code></pre>
+
+    <h2>tables and lists</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>name</th><th>what</th><th class="num">n</th></tr></thead>
+      <tbody><tr><td><code>alpha</code></td><td>sample row</td><td class="num">12</td></tr>
+             <tr><td><code>beta</code></td><td>sample row</td><td class="num">7</td></tr></tbody>
+    </table></div>
+    <dl class="kv"><dt>key</dt><dd>value, for definitions and parameters</dd><dt>another</dt><dd>value</dd></dl>
+    <ul><li>a list item</li><li>another</li></ul>
+<pre><code class="lang-html">&lt;div class="table-wrap"&gt;&lt;table&gt;…&lt;/table&gt;&lt;/div&gt;    td.num / th.num: right-aligned numbers
+&lt;dl class="kv"&gt;&lt;dt&gt;key&lt;/dt&gt;&lt;dd&gt;value&lt;/dd&gt;&lt;/dl&gt;</code></pre>
+
+    <h2>api entry</h2>
+    <section class="api" id="sample_fn">
+      <h3><code>sample_fn</code> <span class="chip">group</span></h3>
+      <pre class="sig"><code class="lang-c">int sample_fn(rp_world *w, const char *name, double v);</code></pre>
+      <p>What it does, in a sentence or two.</p>
+      <dl class="kv"><dt>w</dt><dd>the world</dd><dt>name</dt><dd>sample parameter</dd><dt>v</dt><dd>sample parameter</dd></dl>
+      <p class="ret">0 when nothing happened.</p>
+<pre><code class="lang-c">sample_fn(w, "x", 1.0);</code></pre>
+    </section>
+<pre><code class="lang-html">&lt;section class="api" id="sample_fn"&gt;
+  &lt;h3&gt;&lt;code&gt;sample_fn&lt;/code&gt; &lt;span class="chip"&gt;group&lt;/span&gt;&lt;/h3&gt;
+  &lt;pre class="sig"&gt;&lt;code class="lang-c"&gt;int sample_fn(…);&lt;/code&gt;&lt;/pre&gt;
+  &lt;p&gt;…&lt;/p&gt;
+  &lt;dl class="kv"&gt;&lt;dt&gt;param&lt;/dt&gt;&lt;dd&gt;…&lt;/dd&gt;&lt;/dl&gt;
+  &lt;p class="ret"&gt;…&lt;/p&gt;
+&lt;/section&gt;</code></pre>
+
+    <h2>landing bands</h2>
+    <p>On a landing page (no sidebar), sections are bands: a heading in the left rail, the body on the right.
+      See <a href="index.html">index.html</a>.</p>
+<pre><code class="lang-html">&lt;section class="band" id="what"&gt;
+  &lt;div class="rail"&gt;&lt;div class="rail-in"&gt;&lt;h2&gt;what it is&lt;/h2&gt;&lt;p&gt;short note&lt;/p&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;div class="body"&gt;…&lt;/div&gt;
+&lt;/section&gt;
+&lt;section class="band wide"&gt; one column, full width &lt;/section&gt;</code></pre>
+
+    <h3>timeline</h3>
+    <div class="timeline" aria-hidden="true"><div class="marks"><span>0s</span><span>1s</span><span>2s</span><span>3s</span></div></div>
+<pre><code class="lang-html">&lt;div class="timeline" aria-hidden="true"&gt;&lt;div class="marks"&gt;&lt;span&gt;M0&lt;/span&gt;…&lt;/div&gt;&lt;/div&gt;</code></pre>
+
+    <div class="pager">
+      <a href="api.html"><span class="k">previous</span>systems api</a>
+      <span></span>
+    </div>
+  </main>
+</div>
+</div>
+
+<footer data-site></footer>
+</body>
+</html>

@@ -1,0 +1,84 @@
+// seen: the ball that's drawn (/objects/seen; /objects/ball is where it is, hidden). The same place, but for the host of
+// an online game while the ball is near another player's paddle: whether that paddle hit it is known a moment later (their
+// commands take a while to come: systems/ball). So the nearer it gets the later it's drawn, as much as that takes: it
+// meets the paddle as the answer is there, and nothing is ever taken back. From here it's a ball some 5% slower going and
+// 5% faster coming. That paddle is drawn (/objects/seen_right) as it was at that same moment, or the ball would be seen
+// going through it: it's there by now, and wasn't when the ball passed.
+// For a guest the ball is their guess, put right as the host's word comes, 20 times a second: each of those small jumps is
+// spread over the next tenth of a second.
+#import "replay"
+
+enum { PAST = 64 };                                        // (ticks of its way kept: about a second)
+
+static double at(rp_node *s, const char *what, int i) { return rp_num(s, f"past.{what}[{i}]".data()); }
+
+void tick(rp_world *w, double dt) {
+    rp_node *ball = rp_node_at(w, "/objects/ball"), *s = rp_node_at(w, "/objects/seen"), *them = rp_node_at(w, "/objects/right"), *pad = rp_node_at(w, "/objects/seen_right");
+    if (!ball || !s || !them || !pad || rp_replaying(w)) return;
+    double x = rp_num(ball, "transform.x"), y = rp_num(ball, "transform.y");
+    bool late = rp_online(w) && rp_owns(w, "/objects/ball") && rp_player(w, (int)rp_int(them, "paddle.player"));
+    if (!late) {
+        if (rp_has(s, "past")) { rp_unset(s, "past"); rp_unset(s, "late"); }
+        double ox = 0, oy = 0;
+        if (rp_online(w) && !rp_owns(w, "/objects/ball")) {
+            double vx = rp_num(ball, "vel.x"), vy = rp_num(ball, "vel.y");
+            double wx = rp_num(s, "was.vx"), wy = rp_num(s, "was.vy");
+            ox = rp_num(s, "was.ox"); oy = rp_num(s, "was.oy");
+            double jx = x - rp_num(s, "was.x") - vx * dt, jy = y - rp_num(s, "was.y") - vy * dt;
+            if (fabs(jx) + fabs(jy) > 90) ox = oy = 0;     // (a serve)
+            else { if (vx * wx > 0) ox -= jx; if (vy * wy > 0) oy -= jy; }   // (a bounce isn't a jump)
+            double k = exp(-dt * 12);
+            ox *= k; oy *= k;
+            rp_set_num(s, "was.x", x); rp_set_num(s, "was.y", y); rp_set_num(s, "was.vx", vx); rp_set_num(s, "was.vy", vy);
+            rp_set_num(s, "was.ox", ox); rp_set_num(s, "was.oy", oy);
+        } else if (rp_has(s, "was")) rp_unset(s, "was");
+        rp_set_num(pad, "transform.y", rp_num(them, "transform.y"));
+        rp_set_num(s, "transform.x", x + ox); rp_set_num(s, "transform.y", y + oy);
+        return;
+    }
+    double now = rp_net_now(w);
+    if (!rp_has(s, "past")) {
+        string z = "{ t: [";
+        for (int k = 0; k < 3; k++) { for (int i = 0; i < PAST; i++) z += "0, "; z += k == 0 ? "], x: [" : k == 1 ? "], y: [" : "], n: 0 }"; }
+        rp_set_json(s, "past", z.data());
+        rp_set_num(s, "late.t", now); rp_set_num(s, "late.most", 0.12);
+    }
+    if (rp_has(ball, "turn")) {                            // it was hit, a moment ago: its way since then again
+        double t = rp_num(ball, "turn.t"), lim = rp_num(rp_node_at(w, "/data/rules"), "arena.h") / 2 - rp_num(ball, "circle.r");
+        for (int i = 0; i < PAST; i++) {
+            double d = at(s, "t", i) - t;
+            if (d <= 0) continue;
+            double ty = rp_num(ball, "turn.y") + rp_num(ball, "turn.vy") * d;
+            if (ty > lim) ty = 2 * lim - ty; else if (ty < -lim) ty = -2 * lim - ty;
+            rp_set_num(s, f"past.x[{i}]".data(), rp_num(ball, "turn.x") + rp_num(ball, "turn.vx") * d);
+            rp_set_num(s, f"past.y[{i}]".data(), ty);
+        }
+        double took = now - t + 2 * dt, most = rp_num(s, "late.most");
+        rp_set_num(s, "late.most", fmin(0.3, fmax(took, most + (took - most) * 0.3)));   // (how long the answers take: the most of late)
+        rp_unset(ball, "turn");
+    }
+    int n = (int)rp_int(s, "past.n");
+    rp_set_num(s, f"past.t[{n % PAST}]".data(), now); rp_set_num(s, f"past.x[{n % PAST}]".data(), x); rp_set_num(s, f"past.y[{n % PAST}]".data(), y);
+    rp_set_int(s, "past.n", ++n);
+    double near = fmax(0, fmin(1, (rp_num(s, "transform.x") + 240) / 480));
+    near = near * near * (3 - 2 * near);
+    double t = rp_num(s, "late.t"), want = now - rp_num(s, "late.most") * near;
+    t += fmax(dt * 0.7, fmin(dt * 1.35, want - t));        // (time goes on for it, a bit slower or faster)
+    if (rp_has(ball, "pending")) t = fmin(t, rp_num(ball, "pending.t"));   // (no answer yet: at the paddle)
+    t = fmin(t, now);
+    rp_set_num(s, "late.t", t);
+    rp_node *then = now - t > dt ? rp_as_seen(w, "/objects/right", t, "/objects/ball") : them;
+    if (then && rp_has(then, "transform")) {               // (none yet: as it was; from now's to then's, not at a jump)
+        double to = rp_num(then, "transform.y"), y0 = rp_num(pad, "transform.y"), step = rp_num(rp_node_at(w, "/data/rules"), "paddle_speed") * dt * 2;
+        rp_set_num(pad, "transform.y", y0 + fmax(-step, fmin(step, to - y0)));
+    }
+    for (int k = n - 1; k > 0 && k > n - PAST; k--) {      // where it was then: between two ticks
+        int a = (k - 1) % PAST, b = k % PAST;
+        double ta = at(s, "t", a), tb = at(s, "t", b);
+        if (ta > t) continue;
+        double f = tb > ta ? fmax(0, fmin(1, (t - ta) / (tb - ta))) : 1, ax = at(s, "x", a), ay = at(s, "y", a), bx = at(s, "x", b), by = at(s, "y", b);
+        if (fabs(bx - ax) > 60) f = 0;                     // (a serve: not in between)
+        rp_set_num(s, "transform.x", ax + (bx - ax) * f); rp_set_num(s, "transform.y", ay + (by - ay) * f);
+        break;
+    }
+}

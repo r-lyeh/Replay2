@@ -1,0 +1,195 @@
+ID|Comment|EN|ES
+ABOUT||About|Acerca de
+ASSET_COPY_PATH||Copy path|Copiar la ruta
+ASSET_DELETE||Delete (to .trash/)|Borrar (a .trash/)
+ASSET_DELETE_N||Delete %d (to .trash/)|Borrar %d (a .trash/)
+ASSET_DUPLICATE||Duplicate|Duplicar
+ASSET_EDIT||Edit|Editar
+ASSET_FOLDER||Folder|Carpeta
+ASSET_OPEN_FOLDER||Open folder|Abrir la carpeta
+ASSET_PROJECT|New menu, in games/: a new game|Project|Proyecto
+ASSET_RENAME||Rename|Renombrar
+ASSET_SHOW||Show in folder|Mostrar en su carpeta
+ASSET_THUMB||Regenerate thumbnail|Regenerar la miniatura
+ASSET_THUMBS||Regenerate %d thumbnails|Regenerar %d miniaturas
+BESIDE_EMPTY||Open a text file beside the Edit panel: right-click its tab there, Open beside.|Abre un fichero de texto junto al panel Edit: clic derecho en su pestaña, Open beside.
+BUILD_FAILED||It didn't build: the Log says why|No compiló: el Registro dice por qué
+BUILD_UNSAVED||Built. Save your changes, then start Replay² again|Compilado. Guarda tus cambios y vuelve a abrir Replay²
+CANCEL||Cancel|Cancelar
+CLAUDE_1||1. In Claude's desktop app: Settings > Desktop app > Extensions > Manage.|1. En la aplicación de Claude: Ajustes > Aplicación de escritorio > Extensiones > Gestionar.
+CLAUDE_2||2. Drag replay.mcpb (Show the file) onto the box with a + in that window, not onto a chat.|2. Arrastra replay.mcpb (Mostrar el fichero) al recuadro con un + de esa ventana, no a un chat.
+CLAUDE_3||3. Install. This editor is already set to let it in.|3. Instalar. Este editor ya está preparado para dejarle entrar.
+CLAUDE_COPY||Copy its path|Copiar su ruta
+CLAUDE_SHOW||Show the file|Mostrar el fichero
+CLAUDE_TITLE||Add to Claude|Añadir a Claude
+CLOSE||Close|Cerrar
+CLOSING_TEXT|Closing with unsaved changes|There are changes that aren't saved. Save them before closing?|Hay cambios sin guardar. ¿Guardarlos antes de cerrar?
+CMD_CLOSE|Button: close the window|Close|Cerrar
+CMD_FIND|Command: search every text file of the world|Find in files...|Buscar en los ficheros...
+CMD_FIND_HINT|Hint in the empty search field|Text to find (2 letters or more)|Texto a buscar (2 letras o más)
+CMD_FIND_TITLE|Title of the find-in-files window|Find in files|Buscar en los ficheros
+CMD_HIDE|Command prefix: hide a panel (followed by its name)|Hide|Ocultar
+CMD_MATCH_CASE|Checkbox: upper and lower case must match|Match case|Mayúsculas y minúsculas
+CMD_QUICK_OPEN|Command: pick a file of the world by name|Go to file...|Ir a un fichero...
+CMD_SHOW|Command prefix: show a panel (followed by its name)|Show|Mostrar
+CMD_TODOS|Command: list the TODO / FIXME / XXX / HACK lines|TODOs (TODO, FIXME, XXX, HACK)|Pendientes (TODO, FIXME, XXX, HACK)
+CMD_TODOS_TITLE|Title of the TODOs window|TODOs|Pendientes
+CODE_NO_TEXT_FILES|Code panel: Open menu, when the world has no text files|No text files here.|No hay ficheros de texto.
+CONSOLE_STOPPED|in editor/editor.c|Stopped here: its variables too, read and changed. hp * 2   hp = 100;|Parado aquí: también sus variables, para leerlas y cambiarlas. hp * 2   hp = 100;
+DONT_SAVE||Don't save|No guardar
+EDIT_REDO|Edit menu and top bar: redo (the action's name follows)|Redo|Rehacer
+EDIT_UNDO|Edit menu and top bar: undo (the action's name follows)|Undo|Deshacer
+ESC_AGAIN|in editor/engine/escmenu.c|Start again|Empezar de nuevo
+ESC_AGAIN_TIP|in editor/engine/escmenu.c|The game from its beginning|El juego desde el principio
+ESC_FULL|in editor/engine/escmenu.c|Fullscreen|Pantalla completa
+ESC_FULL_TIP|in editor/engine/escmenu.c|Or Alt+Enter, at any time|O Alt+Intro, en cualquier momento
+ESC_GO|in editor/engine/escmenu.c|Continue|Continuar
+ESC_GO_TIP|in editor/engine/escmenu.c|Back to the game (Esc)|De vuelta al juego (Esc)
+ESC_MENU|in editor/engine/escmenu.c|Menu|Menú
+ESC_PLAY|in editor/engine/escmenu.c|Play|Jugar
+ESC_QUIT|in editor/engine/escmenu.c|Leave|Salir
+ESC_QUIT_B|in editor/engine/escmenu.c|Quit|Cerrar
+ESC_QUIT_TIP|in editor/engine/escmenu.c|Closes the game|Cierra el juego
+ESC_RESTART|in editor/engine/escmenu.c|Restart|Reiniciar
+ESC_TITLE|in editor/engine/escmenu.c|Paused|En pausa
+ESC_VOLUME|in editor/engine/escmenu.c|Volume|Volumen
+ESC_VOLUME_TIP|in editor/engine/escmenu.c|Everything heard: left, right|Todo lo que suena: izquierda, derecha
+FB_CLIP|in editor/editor.c|More of the Log is in the clipboard: paste it there if it helps|Hay más líneas del Registro en el portapapeles: pégalas allí si ayudan
+FB_GO|in editor/editor.c|Open the page|Abrir la página
+FB_HINT|in editor/editor.c|the fox walks through the trees|el zorro atraviesa los árboles
+FB_HOW|in editor/editor.c|The browser opens the project's page on GitHub with it written: read it there, add to it, and press Create. It's public, and nothing is sent before that.|El navegador abre la página del proyecto en GitHub con todo escrito: léelo allí, añade lo que quieras y pulsa Create. Es pública, y antes de eso no se envía nada.
+FB_LOG|in editor/editor.c|With the Log's last lines|Con las últimas líneas del Registro
+FB_NOT|in editor/editor.c|No browser: it's in the clipboard|No hay navegador: está en el portapapeles
+FB_OPENED|in editor/editor.c|Opened in the browser|Abierta en el navegador
+FB_TITLE|in editor/editor.c|Send feedback|Enviar comentarios
+FB_WHAT|in editor/editor.c|What happened, or what would be better? A line is enough.|¿Qué ha pasado, o qué estaría mejor? Basta una línea.
+HELP_ASSISTANT|Help menu: an AI assistant can drive the editor (MCP)|Let an assistant drive it (MCP)|Dejar que un asistente lo maneje (MCP)
+HELP_BUILDING||Building...|Compilando...
+HELP_CLAUDE||Add to Claude...|Añadir a Claude...
+HELP_DOCS|Help menu: opens the docs folder|Docs (README, DESIGN, PLUGINS...)|Documentación (README, DESIGN, PLUGINS...)
+HELP_FEEDBACK|in editor/editor.c|Send feedback...|Enviar comentarios...
+HELP_REBUILD||Rebuild and restart|Recompilar y reiniciar
+HELP_TESTS||Run tests (replay --test)|Pasar las pruebas (replay --test)
+HELP_TESTS_RUNNING||Tests running...|Pasando las pruebas...
+HELP_TEST_UI||Test UI: every widget|Probar la interfaz: todos los controles
+INSP_NONE||(none)|(nada)
+LANGUAGE||Language|Idioma
+LOCALS_CANT|in editor/editor.c|That can't go there: a number, or true / false|Eso no puede ir ahí: un número, o true / false
+LOCALS_NONE||(no locals here)|(aquí no hay variables)
+MENU_EDIT|Top bar menu: Edit|Edit|Editar
+MENU_FILTER||Type to filter|Escribe para filtrar
+MENU_HELP|Top bar menu: Help|Help|Ayuda
+MENU_PLAY|Top bar menu: Play|Play|Jugar
+MENU_PLUGINS|Top bar menu: Plugins|Plugins|Plugins
+MENU_VIEW|Top bar menu: View|View|Ver
+MENU_WORLD|Top bar menu: World|World|Mundo
+NET_FROM_OUTSIDE||From outside: join|Desde fuera: unirse a
+NET_HOST|Play menu: others can join|Host for others|Alojar para otros
+NET_JOIN|Play menu: whoever hosts this game on this network|Join on this network|Unirse en esta red
+NET_JOIN_AT|Play menu: a window with the hosts found, or an address typed|Join...|Unirse...
+NET_JOIN_DO|Button: join that address|Join|Unirse
+NET_JOIN_HELP|In the join window|What the host's status bar says, as 192.168.1.20 or 192.168.1.20:21345; or a room, as den@1.2.3.4. IPv6 goes in brackets: [2001:db8::1]:21345.|Lo que dice la barra de estado del anfitrión, como 192.168.1.20 o 192.168.1.20:21345; o una sala, como den@1.2.3.4. Las IPv6 van entre corchetes: [2001:db8::1]:21345.
+NET_KICK||Take player %d out|Echar al jugador %d
+NET_KICK_WATCHER|in editor/editor.c|Take %s out|Echar a %s
+NET_LEAVE|Play menu: online no more|Leave|Salir
+NET_NONE|Join window: no hosts found yet|Nobody hosts this game on this network (looking).|Nadie aloja este juego en esta red (buscando).
+NET_NOT_OPENED||The router didn't open the port|El router no abrió el puerto
+NET_OPEN||Open the router's port (internet)|Abrir el puerto del router (internet)
+NET_OPENING||Asking the router...|Preguntando al router...
+NET_PLAYER||Player|Jugador
+NET_THE_HOST||the host|el anfitrión
+NET_WATCH|in editor/editor.c|Watch|Mirar
+NET_WATCHER|in editor/editor.c|Watching|Mirando
+NET_WATCH_TIP|in editor/editor.c|Look on: you aren't a player, and your keys do nothing|Solo mirar: no eres un jugador y tus teclas no hacen nada
+NET_YOU||you|tú
+NEW||New|Nuevo
+NODE_DELETE|Scene tab, a node's right-click menu: delete|Delete|Borrar
+NODE_DUPLICATE|Scene tab, a node's right-click menu: duplicate|Duplicate|Duplicar
+NODE_NEW|Scene tab, a node's right-click menu: a new child node|New node|Nuevo nodo
+NODE_RENAME|Scene tab, a node's right-click menu: rename|Rename|Renombrar
+OPEN_DOTS||Open...|Abrir...
+PLAY_CONTINUE|in editor/editor.c|Continue|Continuar
+PLAY_PAUSE|Play menu and top bar: pause the game|Pause|Pausa
+PLAY_PLAY|Play menu: start the game|Play|Jugar
+PLAY_RESUME|Play menu and top bar: resume the paused game|Resume|Continuar
+PLAY_STEP|Play menu: one tick|Step one tick|Avanzar un tick
+PLAY_STOP|Play menu: stop the game (the world as it was)|Stop|Detener
+PLAY_VIDEO||Save a video...|Guardar un vídeo...
+PLAY_VIDEO_30||Save the last 30 seconds...|Guardar los últimos 30 segundos...
+PLUGIN_FOLDER||Show its folder|Mostrar su carpeta
+PLUGIN_NONE||none: plugins/<name>/plugin.c2|ninguno: plugins/<nombre>/plugin.c2
+QUICK_HINT||Go to a file of the world (Enter opens it)|Ir a un fichero del mundo (Intro lo abre)
+QUICK_NONE||No files in this world|Este mundo no tiene ficheros
+QUICK_NO_WORLD||Open a world first|Abre antes un mundo
+RECENT||Recent|Recientes
+RECENT_FILES||Recent files|Ficheros recientes
+RECENT_FORGET||Forget them|Olvidarlos
+REC_AUDIO||Record audio|Grabar el sonido
+REC_DONE||Saved and on the clipboard: %s|Guardado y en el portapapeles: %s
+REC_EDITOR||Record editor|Grabar el editor
+REC_EDITOR_NOTE||else the game alone|si no, solo el juego
+REC_FAILED||Not saved: %s|No se ha guardado: %s
+REC_MOUSE||Record mouse|Grabar el ratón
+REC_OVERLAY||Record overlay|Grabar las marcas
+REC_OVERLAY_NOTE||selection, grid, gizmos|selección, rejilla, gizmos
+REC_SHOT||Screenshot|Captura de pantalla
+REC_TIP||REC: a screenshot or a video of the screen (.saves/)|REC: una captura o un vídeo de la pantalla (.saves/)
+REC_TIP_BUSY||The video is being finished|El vídeo se está terminando
+REC_TIP_ON||Recording: a click ends it (the .mp4 in .saves/videos/, its path on the clipboard)|Grabando: un clic lo termina (el .mp4 en .saves/videos/, su ruta en el portapapeles)
+REC_VIDEO||Video|Vídeo
+REC_VIDEO_30||Video (last 30 seconds)|Vídeo (últimos 30 segundos)
+RELOAD||Reload|Recargar
+SAVE||Save|Guardar
+SOURCE||Source|Código
+STATUS_LOOKING|in editor/editor.c|looking back: the game goes on|mirando atrás: el juego sigue
+STATUS_PAUSED|Status bar: the game is paused|paused|en pausa
+STATUS_PLAYING|Status bar: the game is running|playing|jugando
+STATUS_STOPPED|Status bar: the game is stopped|stopped|detenido
+STATUS_VIDEO||video %d%%|vídeo %d%%
+STYLE_AS_WAS||As it was (on opening)|Como estaba (al abrir)
+STYLE_SAVED||Saved (the file)|El guardado (el fichero)
+STYLE_TITLE||Style|Estilo
+TABM_BESIDE|Tab menu: open this file in the Beside panel|Open beside|Abrir al lado
+TABM_BROWSE|Tab menu: open the file's folder in the system's file manager|Browse folder|Abrir la carpeta
+TABM_CLOSE|Tab menu: close this tab|Close tab|Cerrar la pestaña
+TABM_CLOSE_OTHERS|Tab menu: close every other tab|Close other tabs|Cerrar las demás pestañas
+TABM_CLOSE_RIGHT|Tab menu: close the tabs to its right|Close tabs to the right|Cerrar las pestañas a la derecha
+TABM_CLOSE_UNMODIFIED|Tab menu: close the tabs without unsaved changes|Close unmodified tabs|Cerrar las pestañas sin cambios
+TABM_CODE|Tab menu: open the code of this node graph|Show the code|Ver el código
+TABM_COPY_PATH|Tab menu: copy the file's path|Copy path|Copiar la ruta
+TABM_GRAPH|Tab menu: open this code as a node graph|Show as a node graph|Ver como grafo de nodos
+TABM_SAVE|Tab menu: save this tab's file|Save|Guardar
+TAB_ASSETS|Name for the content browser tab|Assets|Recursos
+TAB_BESIDE|Name for the panel showing a second file beside the Edit panel|Beside|Al lado
+TAB_CONSOLE|Name for the console/terminal tab|Console|Consola
+TAB_EDIT|Name for the editing tab: code files, text files and the plugins' documents, each a tab inside it|Edit|Editar
+TAB_INSPECTOR|Name for the inspector tab (a node's components)|Inspector|Inspector
+TAB_LOG|Name for the log tab|Log|Registro
+TAB_SCENE|Name for the scene tree tab|Scene|Escena
+TAB_TO_CODE||Show its code|Ver su código
+TAB_TO_GRAPH||Show it as a node graph|Verlo como grafo de nodos
+TAB_VIEWPORT|Name for the game's view tab|Viewport|Vista
+TIP_CONTINUE|in editor/editor.c|Continue: on to the next breakpoint (F5)|Continuar: hasta el siguiente punto de ruptura (F5)
+TIP_PLAY|Top bar tooltip: Play|Play: the systems run, the keys are the game's (F5)|Jugar: los sistemas corren, las teclas son del juego (F5)
+TIP_PLAYERS||Players: host this game, join one, who's in|Jugadores: alojar este juego, unirse a otro, quién está
+TIP_SAVE|Top bar tooltip: Save|Save the changed components (Ctrl S)|Guardar los componentes cambiados (Ctrl S)
+TIP_STEP|Top bar tooltip: Step|Step: one tick (1/60 s), paused (started first if it isn't)|Avanzar: un tick (1/60 s), en pausa (arranca antes si no lo está)
+TIP_STOP|Top bar tooltip: Stop|Stop: the world as it was before Play (F5)|Detener: el mundo como estaba antes de jugar (F5)
+TOAST_SAVED|Notice after Save; %d: how many files were written (keep the %d)|Saved: %d file(s)|Guardado: %d fichero(s)
+TOAST_SAVE_FAILED|Notice when Save failed; %s: the world folder (keep the %s)|Could not save to %s|No se pudo guardar en %s
+UNSAVED_TEXT||This world has changes that aren't saved. Save them before it closes?|Este mundo tiene cambios sin guardar. ¿Guardarlos antes de cerrarlo?
+UNSAVED_TITLE||Unsaved changes|Cambios sin guardar
+VIDEO_DONE||Video: %s|Vídeo: %s
+VIDEO_NET||Not while online|Estando en línea no
+VIDEO_ONE||A video is being made already|Ya se está haciendo un vídeo
+VIDEO_PLAY||Play first: the video is of that play|Juega primero: el vídeo es de esa partida
+VIEW_RESET_LAYOUT|View menu: the panels as at first|Reset layout|Restablecer la disposición
+VIEW_SAVE_LAYOUT|View menu: keep the panels' layout in replay.ini|Save layout|Guardar la disposición
+VIEW_STYLE|View menu: opens the Style window|Style...|Estilo...
+WORLD_ASK_CLOSE|World menu, a tick: off by default|Ask before closing with unsaved changes|Preguntar antes de cerrar con cambios sin guardar
+WORLD_CLOSE|in editor/editor.c|Close world|Cerrar el mundo
+WORLD_EXPORT|in editor/editor.c|Export...|Exportar...
+WORLD_OPEN|World menu: open another world (a folder)|Open world...|Abrir mundo...
+WORLD_QUIT|World menu: quit the editor|Quit|Salir
+WORLD_SAVE|World menu: save the changed components|Save|Guardar
+WORLD_SHOW_FOLDER|World menu: show the world's folder in the file manager|Show the world's folder|Mostrar la carpeta del mundo

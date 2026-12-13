@@ -1,0 +1,1 @@
+{ type: "int", value: 50, min: 1, max: 100 }

@@ -1,0 +1,32 @@
+// flycam: a fly camera: W / S forward / back, A / D sideways, E / Q up / down, the arrows or a drag (left button) to
+// look, SHIFT faster, R back to the start, I: Y inverted or not (inverted: up looks down, as a plane's stick)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state");
+    if (rp_key_pressed(w, "i", 0)) rp_set_bool(s, "state.invert", !rp_bool(s, "state.invert"));
+    if (rp_key_pressed(w, "r", 0)) rp_set_json(s, "state.cam", "{ x: 0, y: 4, z: 14, yaw: 0, pitch: -0.08 }");
+    double x = rp_num(s, "state.cam.x"), y = rp_num(s, "state.cam.y"), z = rp_num(s, "state.cam.z"), yaw = rp_num(s, "state.cam.yaw"), pitch = rp_num(s, "state.cam.pitch");
+    double turn = 1.8 * dt, iy = rp_bool(s, "state.invert") ? -1 : 1;
+    if (rp_key_down(w, "left", 0)) yaw -= turn;
+    if (rp_key_down(w, "right", 0)) yaw += turn;
+    if (rp_key_down(w, "up", 0)) pitch += turn * iy;
+    if (rp_key_down(w, "down", 0)) pitch -= turn * iy;
+    double mx, my;
+    if (rp_key_down(w, "mouse left", 1) && rp_mouse(w, 1, &mx, &my)) {   // (a drag: the view follows the mouse)
+        if (rp_bool(s, "state.drag")) { yaw += (mx - rp_num(s, "state.mx")) * 0.006; pitch -= (my - rp_num(s, "state.my")) * 0.006 * iy; }
+        rp_set_num(s, "state.mx", mx); rp_set_num(s, "state.my", my); rp_set_bool(s, "state.drag", true);
+    } else rp_set_bool(s, "state.drag", false);
+    pitch = fmax(-1.5, fmin(1.5, pitch));
+    double cp = cos(pitch), fx = sin(yaw) * cp, fy = sin(pitch), fz = -cos(yaw) * cp, rx = cos(yaw), rz = sin(yaw);
+    double v = (rp_key_down(w, "left shift", 0) || rp_key_down(w, "right shift", 0) ? 60 : 12) * dt;
+    double f = (rp_key_down(w, "w", 0) ? 1 : 0) - (rp_key_down(w, "s", 0) ? 1 : 0), sd = (rp_key_down(w, "d", 0) ? 1 : 0) - (rp_key_down(w, "a", 0) ? 1 : 0);
+    double u = (rp_key_down(w, "e", 0) ? 1 : 0) - (rp_key_down(w, "q", 0) ? 1 : 0);
+    x += (fx * f + rx * sd) * v; y = fmax(0.5, y + (fy * f + u) * v); z += (fz * f + rz * sd) * v;
+    rp_set_num(s, "state.cam.x", x); rp_set_num(s, "state.cam.y", y); rp_set_num(s, "state.cam.z", z);
+    rp_set_num(s, "state.cam.yaw", yaw); rp_set_num(s, "state.cam.pitch", pitch);
+    char b[200];
+    rp_node *v3 = rp_node_at(w, "/objects/view");
+    snprintf(b, sizeof b, "[%g, %g, %g]", x, y, z); rp_set_json(v3, "camera3d.eye", b);
+    snprintf(b, sizeof b, "[%g, %g, %g]", x + fx, y + fy, z + fz); rp_set_json(v3, "camera3d.at", b);
+}

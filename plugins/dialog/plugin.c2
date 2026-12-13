@@ -1,0 +1,522 @@
+// dialog: conversations with a character (Replay's plugins/dialog, runtime/dialog.lua): .dialog files, text.
+//     0 Hi! Is this your first visit? [1,2]   line 0, said; the player picks line 1 or 2
+//     1 Yes, I just arrived -> 3              a line, then line 3 (an answer: picking it goes there)
+//     3 Awesome! Have fun!                    no arrow: the conversation ends after it
+//     --                                      the end of a conversation (a scene)
+//     12 Please! -> 5                         back up (or past a --): this talk ends, the next one starts at 5
+//     #monster It is said... {...} Scary!     the answer to "Tell me more about monster"
+// In a line: #word a topic (hearing it, the player learns it), :grin: an emote, {...} three dots, {wait 2} a pause,
+// // a comment. The tab: the text on the left (its errors under it); on the right the chart (a box a line, arrows
+// to what comes next; click one: its line in the text) or Play, which talks it through as a game would (the
+// answers as buttons, then "Tell me more about ..." for the topics heard, and Bye). Ctrl+S saves.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <math.h>
+
+enum { TEXT = 1 << 18, LINES = 1024, TOPICS = 128, CHOICES = 16 };
+
+typedef struct dline {
+    int n, row, scene, next;              // next: -1 none
+    int choices[CHOICES], nchoices;       // (nchoices > 0: the player picks)
+    char text[512];
+} dline;
+typedef struct dtopic { char name[64]; char text[512]; int row, scene; } dtopic;
+
+typedef struct ddoc {
+    char path[1024];
+    char text[TEXT];
+    char *saved;
+    // parsed
+    dline lines[LINES];
+    int nlines;
+    dtopic topics[TOPICS];
+    int ntopics;
+    char errors[2048];
+    int nerrors;
+    char parsed_of[64];                   // (a hash of the text it was parsed from)
+    unsigned hash;
+    // the chart: a box a line (and a topic), laid out in columns (what comes next: to the right), a band a scene
+    struct { int kind, tone; float x, y; } nodes[LINES + TOPICS];   // (kind: KINDS'; tone: 0 plain, 1 the player, 2 the end, 3 a topic)
+    struct { int a, b; } edges[LINES * 4];
+    char labels[LINES + TOPICS][80];
+    int nnodes, nedges, selected;
+    float zoom, ox, oy, moved;            // (the view: points a unit, where; how far a press dragged)
+    bool fitted;                          // (fitted to the tab next frame)
+    ux_code *code;                        // the text's editor
+    // Play
+    int view;                             // 0: chart, 1: play
+    int at;                               // a line's index; -2 - t: topic t's answer; -1: the questions; -100: done
+    int start;                            // the line the next talk starts at (-1: the first)
+    bool known[TOPICS];
+    char said[4096];                      // the talk so far
+    bool said_more;                       // (scroll the talk to its end)
+} ddoc;
+
+const char *files(void) { return "dialog"; }
+const char *title(void) { return "Dialog"; }      // (its name in menus, as Replay's P.title)
+const char *category(void) { return "Gameplay"; }   // (the Plugins menu: Gameplay >)
+
+static unsigned fnv(const char *s) { unsigned h = 2166136261u; for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u; return h; }
+static void trim(char *s) {
+    int n = (int)strlen(s), a = 0;
+    while (n && isspace((unsigned char)s[n - 1])) s[--n] = 0;
+    while (s[a] && isspace((unsigned char)s[a])) a++;
+    if (a) memmove(s, s + a, n - a + 1);
+}
+static void err(ddoc *d, int row, const char *msg) {
+    int l = (int)strlen(d->errors);
+    if (l < (int)sizeof d->errors - 120) snprintf(d->errors + l, sizeof d->errors - l, "%sline %d: %s", l ? "\n" : "", row, msg);
+    d->nerrors++;
+}
+static int find_line(ddoc *d, int n) { for (int i = 0; i < d->nlines; i++) if (d->lines[i].n == n) return i; return -1; }
+static int find_topic(ddoc *d, const char *name) { for (int i = 0; i < d->ntopics; i++) if (!strcmp(d->topics[i].name, name)) return i; return -1; }
+
+static void parse(ddoc *d) {
+    d->nlines = d->ntopics = d->nerrors = 0;
+    d->errors[0] = 0;
+    int row = 0, scene = 1;
+    for (const char *p = d->text; *p;) {
+        const char *e = strchr(p, '\n');
+        int len = e ? (int)(e - p) : (int)strlen(p);
+        row++;
+        char s[1024];
+        snprintf(s, sizeof s, "%.*s", len < 1023 ? len : 1023, p);
+        p = e ? e + 1 : p + len;
+        char *c = strstr(s, "//");       // (a comment, //@ the chart's too: gone)
+        if (c) *c = 0;
+        trim(s);
+        if (!s[0]) continue;
+        if (s[0] == '-' && s[1] == '-') { bool all = true; for (char *k = s; *k; k++) all &= *k == '-'; if (all) { scene++; continue; } }
+        if (isdigit((unsigned char)s[0])) {
+            char *rest;
+            long n = strtol(s, &rest, 10);
+            if (!isspace((unsigned char)*rest)) { err(d, row, "not a line: a number first (or #topic)"); continue; }
+            if (d->nlines >= LINES) continue;
+            if (find_line(d, (int)n) >= 0) { char m[64]; snprintf(m, sizeof m, "line %ld again (the first one counts)", n); err(d, row, m); continue; }
+            dline *L = &d->lines[d->nlines++];
+            memset(L, 0, sizeof *L);
+            L->n = (int)n; L->row = row; L->scene = scene; L->next = -1;
+            while (*rest == ' ' || *rest == '\t') rest++;
+            char body[1024];
+            snprintf(body, sizeof body, "%s", rest);
+            int bl = (int)strlen(body);
+            char *br = bl && body[bl - 1] == ']' ? strrchr(body, '[') : NULL;
+            bool list = br != NULL;
+            for (char *k = br ? br + 1 : NULL; list && k < body + bl - 1; k++) if (!isdigit((unsigned char)*k) && *k != ',' && *k != ' ') list = false;
+            if (list) {
+                for (char *k = br + 1; *k && *k != ']';) {
+                    if (isdigit((unsigned char)*k)) { long v = strtol(k, &k, 10); if (L->nchoices < CHOICES) L->choices[L->nchoices++] = (int)v; } else k++;
+                }
+                *br = 0;
+            } else {
+                char *arrow = strstr(body, "->");
+                char *last = arrow;
+                while (arrow) { last = arrow; arrow = strstr(arrow + 2, "->"); }
+                if (last) {
+                    char *k = last + 2;
+                    while (*k == ' ') k++;
+                    char *end;
+                    long v = strtol(k, &end, 10);
+                    while (*end == ' ') end++;
+                    if (end != k && !*end) { L->next = (int)v; *last = 0; }
+                }
+            }
+            trim(body);
+            snprintf(L->text, sizeof L->text, "%s", body);
+        } else if (s[0] == '#' && (isalpha((unsigned char)s[1]) || s[1] == '_')) {
+            int k = 1;
+            while (isalnum((unsigned char)s[k]) || s[k] == '_') k++;
+            if (!isspace((unsigned char)s[k])) { err(d, row, "not a line: a number first (or #topic)"); continue; }
+            if (d->ntopics >= TOPICS) continue;
+            dtopic *t = &d->topics[d->ntopics++];
+            snprintf(t->name, sizeof t->name, "%.*s", k - 1, s + 1);
+            snprintf(t->text, sizeof t->text, "%s", s + k);
+            trim(t->text);
+            t->row = row; t->scene = scene;
+        } else err(d, row, "not a line: a number first (or #topic)");
+    }
+    for (int i = 0; i < d->nlines; i++) {   // links to lines that aren't there
+        dline *L = &d->lines[i];
+        char m[64];
+        for (int c = 0; c < L->nchoices; c++) if (find_line(d, L->choices[c]) < 0) { snprintf(m, sizeof m, "no line %d", L->choices[c]); err(d, L->row, m); }
+        if (L->next >= 0 && find_line(d, L->next) < 0) { snprintf(m, sizeof m, "no line %d", L->next); err(d, L->row, m); }
+    }
+}
+
+// what's shown of a line: topics as their word, emotes and {wait}s dropped, {...} as three dots
+static void plain(const char *t, char *out, int cap, ddoc *learn) {
+    int o = 0;
+    for (const char *c = t; *c && o < cap - 4;) {
+        if (*c == '{') {
+            const char *e = strchr(c, '}');
+            if (e) { if (!strncmp(c, "{...}", 5)) { memcpy(out + o, "...", 3); o += 3; } c = e + 1; continue; }
+        }
+        if (*c == ':' && (isalpha((unsigned char)c[1]) || c[1] == '_')) {
+            const char *e = c + 1;
+            while (isalnum((unsigned char)*e) || *e == '_') e++;
+            if (*e == ':') { c = e + 1; continue; }
+        }
+        if (*c == '#' && (isalpha((unsigned char)c[1]) || c[1] == '_')) {
+            const char *e = c + 1;
+            while (isalnum((unsigned char)*e) || *e == '_') e++;
+            if (learn) {
+                char name[64];
+                snprintf(name, sizeof name, "%.*s", (int)(e - c - 1), c + 1);
+                int t = find_topic(learn, name);
+                if (t >= 0) learn->known[t] = true;
+            }
+            c++;
+            continue;
+        }
+        out[o++] = *c++;
+    }
+    out[o] = 0;
+    // (spaces run together)
+    int w = 0;
+    for (int r = 0; out[r]; r++) if (!(isspace((unsigned char)out[r]) && w && isspace((unsigned char)out[w - 1]))) out[w++] = isspace((unsigned char)out[r]) ? ' ' : out[r];
+    out[w] = 0;
+    trim(out);
+}
+
+enum { NW = 220, NH = 46, GX = 64, GY = 14 };   // (a box's size, the gaps between them)
+// (its kinds by number: the document outlives this code when the plugin is compiled again)
+static const char *const KINDS[] = { "", "the player", "asks", "the end", "a topic" };
+
+static void chart(ddoc *d) {              // a node a line (and a topic), an arrow a link
+    d->nnodes = d->nedges = 0;
+    for (int i = 0; i < d->nlines; i++) {
+        dline *L = &d->lines[i];
+        char t[512];
+        plain(L->text, t, sizeof t, NULL);
+        snprintf(d->labels[i], sizeof d->labels[i], "%d  %.60s%s", L->n, t, strlen(t) > 60 ? "..." : "");
+        bool answer = false;              // (one of the player's: a choice of another line)
+        for (int k = 0; k < d->nlines && !answer; k++) for (int c = 0; c < d->lines[k].nchoices; c++) if (d->lines[k].choices[c] == L->n) answer = true;
+        int n = d->nnodes++;
+        d->nodes[n].kind = answer ? 1 : L->nchoices ? 2 : L->next < 0 ? 3 : 0;
+        d->nodes[n].tone = answer ? 1 : L->next < 0 && !L->nchoices ? 2 : 0;
+    }
+    for (int i = 0; i < d->ntopics; i++) {
+        snprintf(d->labels[d->nlines + i], sizeof d->labels[0], "#%s", d->topics[i].name);
+        int n = d->nnodes++;
+        d->nodes[n].kind = 4;
+        d->nodes[n].tone = 3;
+    }
+    for (int i = 0; i < d->nlines; i++) {
+        dline *L = &d->lines[i];
+        for (int c = 0; c < L->nchoices; c++) { int j = find_line(d, L->choices[c]); if (j >= 0 && d->nedges < LINES * 4) { d->edges[d->nedges].a = i; d->edges[d->nedges].b = j; d->nedges++; } }
+        int j = L->next >= 0 ? find_line(d, L->next) : -1;
+        if (j >= 0 && d->nedges < LINES * 4) { d->edges[d->nedges].a = i; d->edges[d->nedges].b = j; d->nedges++; }
+    }
+    // the layout: a column what follows, further down the text and in the same scene, one more than what led to it
+    static int layer[LINES], count[LINES];
+    for (int i = 0; i < d->nlines; i++) layer[i] = 0;
+    for (int pass = 0; pass < 64; pass++) {
+        bool ch = false;
+        for (int e = 0; e < d->nedges; e++) {
+            int a = d->edges[e].a, b = d->edges[e].b;
+            if (d->lines[b].row > d->lines[a].row && d->lines[b].scene == d->lines[a].scene && layer[b] < layer[a] + 1 && layer[a] + 1 < LINES) { layer[b] = layer[a] + 1; ch = true; }
+        }
+        if (!ch) break;
+    }
+    float band = 0;                       // (a scene's band: under the one before)
+    for (int i = 0; i < d->nlines;) {
+        int sc = d->lines[i].scene, k = i, most = 0;
+        memset(count, 0, sizeof count);
+        for (; k < d->nlines && d->lines[k].scene == sc; k++) {
+            d->nodes[k].x = layer[k] * (float)(NW + GX);
+            d->nodes[k].y = band + count[layer[k]] * (float)(NH + GY);
+            if (++count[layer[k]] > most) most = count[layer[k]];
+        }
+        band += most * (float)(NH + GY) + 40;
+        i = k;
+    }
+    for (int t = 0; t < d->ntopics; t++) {   // (the topics: a row under it all)
+        d->nodes[d->nlines + t].x = (t % 4) * (float)(NW + GX);
+        d->nodes[d->nlines + t].y = band + (t / 4) * (float)(NH + GY);
+    }
+}
+
+static void reparse(ddoc *d) {
+    unsigned h = fnv(d->text);
+    if (h == d->hash && d->nlines + d->ntopics + d->nerrors) return;
+    d->hash = h;
+    parse(d);
+    chart(d);
+}
+
+// ---- Play: runtime/dialog.lua's talk, instant (no typing out) ----------------------------------------------------
+
+static void say(ddoc *d, const char *who, const char *t) {
+    int l = (int)strlen(d->said);
+    if (l > (int)sizeof d->said - 700) { memmove(d->said, d->said + l / 2, l - l / 2 + 1); l = (int)strlen(d->said); }
+    if (who[0]) snprintf(d->said + l, sizeof d->said - l, "**%s**: %s\n\n", who, t);
+    else snprintf(d->said + l, sizeof d->said - l, "%s\n\n", t);
+    d->said_more = true;
+}
+
+static void go(ddoc *d, int at) {
+    d->at = at;
+    char t[512];
+    if (at >= 0) { plain(d->lines[at].text, t, sizeof t, d); if (d->lines[at].text[0]) say(d, "them", t); }
+    else if (at <= -2) { plain(d->topics[-2 - at].text, t, sizeof t, d); say(d, "them", t); }
+}
+
+static bool any_known(ddoc *d) { for (int i = 0; i < d->ntopics; i++) if (d->known[i]) return true; return false; }
+static void the_end(ddoc *d) { if (any_known(d)) d->at = -1; else { d->at = -100; say(d, "", "*(the talk ends)*"); } }
+
+static void begin(ddoc *d) {
+    int s = d->start >= 0 ? find_line(d, d->start) : -1;
+    if (s < 0) s = d->nlines ? 0 : -100;
+    d->said[0] = 0;
+    if (s < 0) { d->at = -100; return; }
+    go(d, s);
+}
+
+static void advance(ddoc *d, int pick) {  // the player went on (pick: the answer chosen)
+    if (d->at == -100) return;
+    if (d->at == -1) {                    // a question (pick: the topic; -1 Bye)
+        if (pick < 0) { say(d, "you", "Bye"); d->at = -100; say(d, "", "*(the talk ends)*"); return; }
+        char q[96];
+        snprintf(q, sizeof q, "Tell me more about %s", d->topics[pick].name);
+        say(d, "you", q);
+        go(d, -2 - pick);
+        return;
+    }
+    if (d->at <= -2) { d->at = -1; return; }   // a topic answered: back to the questions
+    dline *L = &d->lines[d->at], *from = L;
+    int to = -1;
+    if (L->nchoices) {
+        int ci = find_line(d, L->choices[pick < 0 ? 0 : pick]);
+        if (ci >= 0) {
+            char t[512];
+            plain(d->lines[ci].text, t, sizeof t, d);
+            say(d, "you", t);
+            from = &d->lines[ci];
+            to = from->next;
+        }
+    } else to = L->next;
+    int ti = to >= 0 ? find_line(d, to) : -1;
+    if (ti < 0) { the_end(d); return; }
+    dline *T = &d->lines[ti];
+    if (T->row <= from->row || T->scene != L->scene) { d->start = to; the_end(d); return; }   // back up, or past a --
+    go(d, ti);
+}
+
+static bool wide_button(ux *x, const char *label, bool primary, bool on) {   // a button the column's width
+    return ux_button_in(x, ux_row(x, 0), label, NULL, label, UX_TEXT, primary, on);
+}
+
+static void play(ux *x, ddoc *d, ui2d_rect area) {
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    if (ux_button_in(x, ux_cut(&bar, 0, ux_button_w(x, NULL, "Talk again"), 6), "again", NULL, "Talk again", UX_TEXT, false, true)) begin(d);
+    if (ux_button_in(x, ux_cut(&bar, 0, ux_button_w(x, NULL, "From the start"), 10), "start", NULL, "From the start", UX_TEXT, false, true)) {
+        d->start = -1;
+        memset(d->known, 0, sizeof d->known);
+        begin(d);
+    }
+    char k[256] = "";
+    for (int i = 0; i < d->ntopics; i++) if (d->known[i]) { strcat(k, k[0] ? ", #" : "knows: #"); strncat(k, d->topics[i].name, 40); }
+    ux_text_in(x, bar, k[0] ? k : "knows no topics yet", UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    // the answers under the talk
+    int nb = 0;
+    if (d->at >= 0 && d->at < d->nlines && d->lines[d->at].nchoices) nb = d->lines[d->at].nchoices;
+    else if (d->at == -1) { nb = 1; for (int i = 0; i < d->ntopics; i++) nb += d->known[i]; }
+    else if (d->at != -100) nb = 1;
+    ui2d_rect answers = ux_cut(&area, 3, nb ? nb * (th->row + th->gap) : 0, 6);
+    ui2d_rect_fill(ux_ui2d(x), area, th->radius, th->c[UX_SURFACE]);
+    ux_column_begin(x, area);
+    ux_scroll_begin(x, "said", area);
+    ux_indent(x, 8);
+    ux_space(x, 6);
+    ux_markdown(x, "said_md", d->said[0] ? d->said : "*(nothing said yet)*", 0);
+    ux_indent(x, -8);
+    ux_scroll_end(x);
+    ux_column_end(x);
+    if (d->said_more) { ux_scroll_set(x, "said", 1e9f, false); d->said_more = false; }
+    ux_column_begin(x, answers);
+    if (d->at >= 0 && d->at < d->nlines && d->lines[d->at].nchoices) {
+        dline *L = &d->lines[d->at];
+        for (int c = 0; c < L->nchoices; c++) {
+            int ci = find_line(d, L->choices[c]);
+            char t[512];
+            if (ci >= 0) plain(d->lines[ci].text, t, sizeof t, NULL); else snprintf(t, sizeof t, "(no line %d)", L->choices[c]);
+            ux_push_idi(x, c);
+            if (wide_button(x, t, false, ci >= 0)) advance(d, c);
+            ux_pop_id(x);
+        }
+    } else if (d->at == -1) {
+        for (int i = 0; i < d->ntopics; i++) {
+            if (!d->known[i]) continue;
+            char q[96];
+            snprintf(q, sizeof q, "Tell me more about %s", d->topics[i].name);
+            ux_push_idi(x, i);
+            if (wide_button(x, q, false, true)) advance(d, i);
+            ux_pop_id(x);
+        }
+        if (wide_button(x, "Bye", false, true)) advance(d, -1);
+    } else if (d->at != -100) {
+        if (wide_button(x, "Go on", true, true)) advance(d, -1);
+    }
+    ux_column_end(x);
+}
+
+// ---- the chart: its boxes and arrows, the wheel zooms, a drag pans, a click: the line in the text -----------------
+
+static void fit(ddoc *d, ui2d_rect r) {
+    float x1 = 0, y1 = 0;
+    for (int i = 0; i < d->nnodes; i++) { x1 = fmaxf(x1, d->nodes[i].x + NW); y1 = fmaxf(y1, d->nodes[i].y + NH); }
+    float z = fminf((r.w - 40) / fmaxf(x1, 1), (r.h - 40) / fmaxf(y1, 1));
+    d->zoom = z > 1 ? 1 : z < 0.55f ? 0.55f : z;   // (never too small to read: the rest a drag away)
+    d->ox = 20 + fmaxf(0, (r.w - 40 - x1 * d->zoom) / 2);
+    d->oy = 20;
+}
+
+static void view(ux *x, ddoc *d, ui2d_rect r) {
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_ctx *u = ux_ui2d(x);
+    if (d->fitted || d->zoom <= 0) { fit(d, r); d->fitted = false; }
+    ux_canvas_io io = ux_canvas(x, r, "chart");
+    if (io.wheel != 0) {                  // (zoomed at the mouse)
+        float z = d->zoom * (io.wheel > 0 ? 1.2f : 1 / 1.2f);
+        z = z < 0.15f ? 0.15f : z > 3 ? 3 : z;
+        float wx = (io.mouse.x - d->ox) / d->zoom, wy = (io.mouse.y - d->oy) / d->zoom;
+        d->zoom = z; d->ox = io.mouse.x - wx * z; d->oy = io.mouse.y - wy * z;
+    }
+    if (io.pressed) d->moved = 0;
+    if (io.down) { d->ox += io.delta.x; d->oy += io.delta.y; d->moved += fabsf(io.delta.x) + fabsf(io.delta.y); }
+    float z = d->zoom;
+    int under = -1;
+    for (int i = 0; i < d->nnodes; i++) {
+        float bx = r.x + d->ox + d->nodes[i].x * z, by = r.y + d->oy + d->nodes[i].y * z;
+        float mx = r.x + io.mouse.x, my = r.y + io.mouse.y;
+        if (io.hovered && mx >= bx && mx < bx + NW * z && my >= by && my < by + NH * z) under = i;
+    }
+    if (io.clicked && d->moved < 4 && under >= 0) {   // its line in the text
+        d->selected = under;
+        int row = under < d->nlines ? d->lines[under].row : d->topics[under - d->nlines].row;
+        ux_code_goto(d->code, row, 1);
+    }
+    ui2d_rect_fill(u, r, th->radius, th->c[UX_SURFACE]);
+    ui2d_push_clip(u, r);
+    for (int e = 0; e < d->nedges; e++) {   // the arrows: right edge to left edge (backwards: round above)
+        int a = d->edges[e].a, b = d->edges[e].b;
+        ui2d_vec2 p0 = { r.x + d->ox + (d->nodes[a].x + NW) * z, r.y + d->oy + (d->nodes[a].y + NH / 2) * z };
+        ui2d_vec2 p3 = { r.x + d->ox + d->nodes[b].x * z, r.y + d->oy + (d->nodes[b].y + NH / 2) * z };
+        float k = fmaxf(40 * z, fabsf(p3.x - p0.x) * 0.45f);
+        bool lit = d->selected == a || d->selected == b;
+        bool apart = d->lines[a].scene != d->lines[b].scene;   // (to another talk: faint)
+        ui2d_color c = lit ? th->c[UX_ACCENT] : apart ? (ui2d_color){ 150, 150, 165, 55 } : (ui2d_color){ 150, 150, 165, 150 };
+        if (p3.x < p0.x + 8) {            // (back, or down the same column: a loop out and in)
+            ui2d_bezier(u, p0, (ui2d_vec2){ p0.x + 60 * z, p0.y }, (ui2d_vec2){ p3.x - 60 * z, p3.y }, p3, lit ? 2 : 1.5f, c);
+        } else ui2d_bezier(u, p0, (ui2d_vec2){ p0.x + k, p0.y }, (ui2d_vec2){ p3.x - k, p3.y }, p3, lit ? 2 : 1.5f, c);
+        float s = 6 * fmaxf(z, 0.6f);
+        ui2d_triangle_fill(u, p3, (ui2d_vec2){ p3.x - s, p3.y - s * 0.6f }, (ui2d_vec2){ p3.x - s, p3.y + s * 0.6f }, c);
+    }
+    for (int i = 0; i < d->nnodes; i++) {
+        ui2d_rect b = { r.x + d->ox + d->nodes[i].x * z, r.y + d->oy + d->nodes[i].y * z, NW * z, NH * z };
+        if (!ui2d_visible(u, b)) continue;
+        int tone = d->nodes[i].tone;
+        ui2d_color edge = tone == 1 ? th->c[UX_ACCENT] : tone == 2 ? th->c[UX_WARNING] : tone == 3 ? th->c[UX_SUCCESS] : th->c[UX_BORDER];
+        ui2d_rect_fill(u, b, 6 * z, th->c[UX_RAISED]);
+        if (i == under) ui2d_rect_fill(u, b, 6 * z, th->c[UX_HOVER]);
+        ui2d_rect_fill(u, (ui2d_rect){ b.x, b.y + 4 * z, 3 * z, b.h - 8 * z }, 1.5f * z, edge);
+        ui2d_rect_stroke(u, b, 6 * z, i == d->selected ? 2 : 1, i == d->selected ? th->c[UX_ACCENT] : th->c[UX_BORDER_SUBTLE]);
+        if (12 * z < 6) continue;         // (too small to read)
+        unsigned kk = (unsigned)d->nodes[i].kind;
+        const char *kind = kk < 5 ? KINDS[kk] : "";
+        ui2d_rect t1 = { b.x + 10 * z, b.y + (kind[0] ? 5 : 13) * z, b.w - 16 * z, 18 * z };
+        ux_text_in(x, t1, d->labels[i], UX_REGULAR, 12.5f * z, th->c[UX_TEXT], -1);
+        if (kind[0]) ux_text_in(x, (ui2d_rect){ t1.x, b.y + 24 * z, t1.w, 16 * z }, kind, UX_REGULAR, 11 * z, edge, -1);
+    }
+    ui2d_pop_clip(u);
+    if (!d->nnodes) ux_text_in(x, (ui2d_rect){ r.x + 12, r.y + 8, r.w - 24, th->row }, "No lines yet: 0 Hello! on the left", UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+}
+
+void *open(const char *path) {
+    ddoc *d = calloc(1, sizeof *d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    int len;
+    char *t = ed_read_file(path, &len);
+    if (!t) { ed_log("can't read that file"); free(d); return NULL; }
+    if (len >= TEXT) { ed_log("that file is too big for the dialog editor (256 KB)"); ed_free(t); free(d); return NULL; }
+    int o = 0;
+    for (int i = 0; i < len; i++) if (t[i] != '\r') d->text[o++] = t[i];   // (CRLF: as LF)
+    d->text[o] = 0;
+    ed_free(t);
+    d->saved = malloc(o + 1);
+    memcpy(d->saved, d->text, o + 1);
+    d->selected = -1;
+    d->start = -1;
+    d->fitted = true;
+    d->code = ux_code_new();
+    reparse(d);
+    begin(d);
+    return d;
+}
+
+void close(void *p) { ddoc *d = p; ux_code_free(d->code); free(d->saved); free(d); }
+
+bool save(void *p, const char *path) {
+    ddoc *d = p;
+    int n = (int)strlen(d->text);
+    if (!ed_write_file(path, d->text, n)) return false;
+    free(d->saved);
+    d->saved = malloc(n + 1);
+    memcpy(d->saved, d->text, n + 1);
+    return true;
+}
+
+// its tab, on our widgets (editor/ux): the text (ux_code), its errors under it | Chart or Play (narrow: one on the other)
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    ddoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    bool narrow = area.w < 760;
+    ui2d_rect left = narrow ? ux_cut(&area, 2, fmaxf(220, area.h * 0.4f), 8) : ux_cut(&area, 0, fminf(420, area.w * 0.45f), 10);
+    // the text, its errors (a mark on each line with one)
+    static ux_code_mark marks[64];
+    int nm = 0;
+    for (const char *e = d->errors; *e && nm < 64;) {
+        int row = 0;
+        if (sscanf(e, "line %d", &row) == 1) { marks[nm].line = row; marks[nm].kind = UX_CODE_ERROR; nm++; }
+        const char *nl = strchr(e, '\n');
+        if (!nl) break;
+        e = nl + 1;
+    }
+    char info[96];
+    snprintf(info, sizeof info, "%d lines, %d topics", d->nlines, d->ntopics);
+    const char *under = d->nerrors ? d->errors : info;
+    int nlines = 1;
+    for (const char *c = under; *c; c++) nlines += *c == '\n';
+    if (nlines > 5) nlines = 5;
+    ui2d_rect st = ux_cut(&left, 3, nlines * (th->text_sm + 6), 4);
+    ux_code_opts o = { 0 };
+    o.lang = "text"; o.marks = marks; o.nmarks = nm; o.size = 13; o.placeholder = "0 Hi! Is this your first visit? [1,2]";
+    ux_code_result r = ux_code_show(x, d->code, left, d->text, TEXT, &o);
+    if (r.changed) reparse(d);
+    for (int i = 0; i < nlines; i++) {
+        const char *s = under;
+        for (int k = 0; k < i && s; k++) { s = strchr(s, '\n'); if (s) s++; }
+        if (!s) break;
+        const char *e = strchr(s, '\n');
+        char line[256];
+        snprintf(line, sizeof line, "%.*s", e ? (int)(e - s) : (int)strlen(s), s);
+        ux_text_in(x, (ui2d_rect){ st.x, st.y + i * (th->text_sm + 6), st.w, th->text_sm + 6 }, line, UX_REGULAR, th->text_sm, th->c[d->nerrors ? UX_DANGER : UX_TEXT3], -1);
+    }
+    // Chart or Play
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    static const char *const views[] = { "Chart", "Play" };
+    ux_segmented(x, ux_cut(&bar, 0, ux_segmented_w(x, views, 2), 8), "view", views, 2, &d->view);
+    if (d->view == 0) {
+        if (ux_button_in(x, ux_cut(&bar, 1, ux_button_w(x, NULL, "Fit"), 0), "fit", NULL, "Fit", UX_TEXT, false, d->nnodes > 0)) d->fitted = true;
+        view(x, d, area);
+    } else play(x, d, area);
+    return strcmp(d->text, d->saved) != 0;
+}
+
+void doc_menu_ux(ux *x, void *p) {       // its items in the Plugins menu, its file in view (Replay's)
+    ddoc *d = p;
+    if (ux_menu_item(x, "Edit as text", UX_ICON_CODE)) ed_code_goto(d->path, 1);
+}

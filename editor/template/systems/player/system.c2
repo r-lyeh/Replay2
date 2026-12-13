@@ -1,0 +1,21 @@
+// player: moves with the actions of config/actions.json5, and takes the coin: it jumps somewhere else. Save this file
+// while the game plays: it goes on with the new code. The functions: docs/SYSTEMS.md
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *p = rp_node_at(w, "/objects/player"), *c = rp_node_at(w, "/objects/coin"), *s = rp_node_at(w, "/data/state");
+    if (!p || !c || !s) return;
+    double speed = rp_num(p, "move.speed");   // (objects/player/move.json5: change it in the Inspector while it plays)
+    double x = rp_num(p, "transform.x") + rp_axis(w, "left", "right", 0) * speed * dt;
+    double y = rp_num(p, "transform.y") + rp_axis(w, "up", "down", 0) * speed * dt;
+    rp_set_num(p, "transform.x", fmax(-304, fmin(304, x)));
+    rp_set_num(p, "transform.y", fmax(-164, fmin(164, y)));
+    if (fabs(x - rp_num(c, "transform.x")) < 24 && fabs(y - rp_num(c, "transform.y")) < 24) {
+        int n = rp_int(s, "game.coins") + 1;
+        rp_set_int(s, "game.coins", n);
+        rp_set_num(c, "transform.x", (n * 197) % 560 - 280);   // (the same places every time: a replay must give the same game)
+        rp_set_num(c, "transform.y", (n * 83) % 280 - 140);
+        rp_sound(w, "coin", 0.5);
+        rp_emit(w, "coin", "");           // (every system's on_event hears it: systems/hud)
+    }
+}

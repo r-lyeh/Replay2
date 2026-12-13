@@ -1,0 +1,12 @@
+{
+  cols: 10,
+  rows: 20,
+  cell: 18,
+  fall: 0.8,
+  faster: 0.85,
+  per_level: 10,
+  lock: 0.5,
+  repeat_after: 0.17,
+  repeat_every: 0.05,
+  restart_after: 4,
+}

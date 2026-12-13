@@ -1,0 +1,1 @@
+{ name: "Hopper", jump: "Normal", speed: 1, hud: true, code: "", paused: false }

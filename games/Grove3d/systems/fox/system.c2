@@ -1,0 +1,40 @@
+// fox: goes where the actions say, turns to it, hops as it runs, jumps; trees, rocks and the fence stop it; R: home
+#import "replay"
+
+static void push_out(rp_world *w, const char *which, double r, double *x, double *z) {
+    rp_node *ns[64];
+    int n = rp_select(w, which, ns, 64);
+    for (int i = 0; i < n; i++) {
+        double dx = *x - rp_num(ns[i], "transform3d.x"), dz = *z - rp_num(ns[i], "transform3d.z"), d = sqrt(dx * dx + dz * dz);
+        if (d < r && d > 0) {
+            *x += dx / d * (r - d); *z += dz / d * (r - d);
+            *x -= dz / d * 0.02; *z += dx / d * 0.02;   // (round it, not stuck against its middle)
+        }
+    }
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *fox = rp_node_at(w, "/objects/view/fox"), *s = rp_node_at(w, "/data/state");
+    if (!fox || !s) return;
+    double ax = rp_axis(w, "left", "right", 0), az = rp_axis(w, "up", "down", 0), l = sqrt(ax * ax + az * az);
+    double x = rp_num(fox, "transform3d.x"), z = rp_num(fox, "transform3d.z"), y = rp_num(fox, "transform3d.y");
+    double vy = rp_num(s, "game.vy"), step = rp_num(s, "game.step");
+    if (rp_pressed(w, "again", 0)) { x = 0; z = 2; y = vy = step = 0; rp_set_num(fox, "transform3d.ry", 0.6); }
+    bool ground = y <= 0;
+    if (l > 1) { ax /= l; az /= l; }
+    x += ax * 4.5 * dt; z += az * 4.5 * dt;
+    push_out(w, "/objects/view/trees/*", 0.55, &x, &z);
+    push_out(w, "/objects/view/rocks/*", 0.95, &x, &z);
+    x = fmax(-10.5, fmin(10.5, x)); z = fmax(-10.5, fmin(10.5, z));
+    if (l > 0.1) {                        // (it looks along +z at ry 0: the .vox's front)
+        double want = atan2(ax, az), ry = rp_num(fox, "transform3d.ry"), turn = remainder(want - ry, 6.283185307);
+        rp_set_num(fox, "transform3d.ry", ry + turn * fmin(1, 12 * dt));
+        step += dt * 11;
+    } else step = 0;
+    if (ground && rp_pressed(w, "jump", 0)) { vy = 5; rp_sound(w, "jump", 0.4); }
+    vy -= 14 * dt; y += vy * dt;
+    if (y <= 0) { y = 0; vy = 0; }
+    rp_set_num(s, "game.vy", vy); rp_set_num(s, "game.step", step);
+    rp_set_num(fox, "transform3d.x", x); rp_set_num(fox, "transform3d.y", y); rp_set_num(fox, "transform3d.z", z);
+    rp_set_num(fox, "transform3d.rx", y > 0 ? -vy * 0.06 : sin(step) * 0.1);
+}

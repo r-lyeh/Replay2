@@ -1,0 +1,15 @@
+{
+  mode: "far",
+  tint: false,
+  views: 16,
+  size: 2,
+  built: 0,
+  invert: false,
+  far: 0,
+  near: 0,
+  counted: 0,
+  cam: { x: 0, y: 4, z: 14, yaw: 0, pitch: -0.08 },
+  mx: 0,
+  my: 0,
+  drag: false,
+}

@@ -1,0 +1,14 @@
+// hud: the score, the best one, and a word when it's over (TrueType: the nodes' font component, assets/Inter)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *b = rp_node_at(w, "/data/best");
+    if (!s || !b) return;
+    long long score = rp_int(s, "snake.score"), best = rp_int(b, "score.value");
+    rp_node *n = rp_node_at(w, "/objects/hud/score");
+    if (n) rp_set_str(n, "text[0]", f"score {score}".data());
+    n = rp_node_at(w, "/objects/hud/best");
+    if (n) rp_set_str(n, "text[0]", f"best {best}".data());
+    n = rp_node_at(w, "/objects/hud/banner");
+    if (n) rp_set_str(n, "text[0]", rp_bool(s, "snake.over") ? "Game over. Space: again" : "");
+}

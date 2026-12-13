@@ -1,0 +1,69 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Material
+{
+    float4 m_time;
+    float4 m_params[2];
+    float4 m_size;
+};
+
+struct main0_out
+{
+    float4 frag_out [[color(0)]];
+};
+
+struct main0_in
+{
+    float2 v_uv [[user(locn0)]];
+    float4 v_color [[user(locn1)]];
+};
+
+static inline __attribute__((always_inline))
+float param(thread const int& i, constant Material& v_31)
+{
+    return v_31.m_params[i / 4][i % 4];
+}
+
+static inline __attribute__((always_inline))
+float4 tex(thread const float2& uv, texture2d<float> u_tex, sampler u_texSmplr)
+{
+    return u_tex.sample(u_texSmplr, uv);
+}
+
+static inline __attribute__((always_inline))
+float4 material(thread const float2& uv, thread const float4& color, constant Material& v_31, texture2d<float> u_tex, sampler u_texSmplr)
+{
+    float2 d = uv - float2(0.5);
+    float r2 = dot(d, d);
+    int param_1 = 0;
+    float2 param_2 = float2(0.5) + (d * (1.0 - (param(param_1, v_31) * r2)));
+    float4 c = tex(param_2, u_tex, u_texSmplr) * color;
+    float4 _109 = c;
+    float3 _111 = _109.xyz * (1.0 - (0.550000011920928955078125 * smoothstep(0.07999999821186065673828125, 0.5, r2)));
+    c.x = _111.x;
+    c.y = _111.y;
+    c.z = _111.z;
+    float x = (d.x + (0.60000002384185791015625 * d.y)) - (0.3499999940395355224609375 * sin(v_31.m_time.x * 0.800000011920928955078125));
+    float4 _145 = c;
+    float3 _147 = _145.xyz + (float3(0.3499999940395355224609375) * exp(((-x) * x) * 900.0));
+    c.x = _147.x;
+    c.y = _147.y;
+    c.z = _147.z;
+    return c;
+}
+
+fragment main0_out main0(main0_in in [[stage_in]], constant Material& v_31 [[buffer(0)]], texture2d<float> u_tex [[texture(0)]], sampler u_texSmplr [[sampler(0)]])
+{
+    main0_out out = {};
+    float2 param_1 = in.v_uv;
+    float4 param_2 = in.v_color;
+    float4 c = material(param_1, param_2, v_31, u_tex, u_texSmplr);
+    out.frag_out = float4(c.xyz * c.w, c.w);
+    return out;
+}
+

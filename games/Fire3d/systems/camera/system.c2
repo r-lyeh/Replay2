@@ -1,0 +1,40 @@
+// camera: round the clearing (left / right; it drifts too), nearer or further (up / down); Space: another fire
+// somewhere (logs, flames, smoke: nodes spawned while playing); the torch circles the clearing, its flames trailing
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state");
+    double t = rp_num(s, "state.t") + dt, orbit = rp_num(s, "state.orbit"), dist = rp_num(s, "state.dist");
+    if (rp_key_down(w, "left", 0)) orbit -= dt * 0.8;
+    if (rp_key_down(w, "right", 0)) orbit += dt * 0.8;
+    if (rp_key_down(w, "up", 0)) dist = fmax(3, dist - dt * 4);
+    if (rp_key_down(w, "down", 0)) dist = fmin(20, dist + dt * 4);
+    orbit += dt * 0.04;
+    rp_set_num(s, "state.t", t); rp_set_num(s, "state.orbit", orbit); rp_set_num(s, "state.dist", dist);
+    char b[256];
+    snprintf(b, sizeof b, "[%g, %g, %g]", sin(orbit) * dist, 1.2 + dist * 0.25, cos(orbit) * dist);
+    rp_set_json(rp_node_at(w, "/objects/view"), "camera3d.eye", b);
+    rp_node *torch = rp_node_at(w, "/objects/view/torch");
+    rp_set_num(torch, "transform3d.x", cos(t * 0.6) * 4.6); rp_set_num(torch, "transform3d.z", sin(t * 0.6) * 4.6);
+    if (rp_key_pressed(w, "space", 0)) {          // (another fire: somewhere in the clearing)
+        int k = (int)rp_int(s, "state.fires") + 1;
+        double seed = fmod(rp_num(s, "state.seed") * 48271, 2147483647);
+        rp_set_int(s, "state.fires", k); rp_set_num(s, "state.seed", seed);
+        double a = fmod(seed, 1000) / 1000 * 6.283185307179586, r = 1.5 + fmod(seed, 7) * 0.8;
+        char p[96];
+        snprintf(p, sizeof p, "/objects/view/fire%d", k);
+        snprintf(b, sizeof b, "{ transform3d: { x: %g, y: 0, z: %g } }", cos(a) * r, sin(a) * r);
+        rp_spawn(w, p, b);
+        snprintf(p, sizeof p, "/objects/view/fire%d/log1", k);
+        snprintf(b, sizeof b, "{ transform3d: { y: 0.08, rz: 1.5708, ry: %g, sx: 0.16, sy: 0.9, sz: 0.16 }, mesh: { value: 'cylinder', color: [90, 60, 40] } }", a);
+        rp_spawn(w, p, b);
+        snprintf(p, sizeof p, "/objects/view/fire%d/flames", k);
+        snprintf(b, sizeof b, "{ transform3d: { y: 0.1 }, particles3d: { value: 'fire.pfx', seed: %d, scale: 0.014, radius: 16 } }", k * 13 + 1);
+        rp_spawn(w, p, b);
+        snprintf(p, sizeof p, "/objects/view/fire%d/smoke", k);
+        snprintf(b, sizeof b, "{ transform3d: { y: 0.9 }, particles3d: { value: 'smoke.pfx', seed: %d, scale: 0.015 } }", k * 17 + 2);
+        rp_spawn(w, p, b);
+    }
+    snprintf(b, sizeof b, "%d fires   Space: another, left / right: turn, up / down: zoom", (int)rp_int(s, "state.fires"));
+    rp_set_str(rp_node_at(w, "/objects/title"), "text.value", b);
+}

@@ -1,0 +1,34 @@
+// play: a landscape (assets/hills.landscape: the landscape editor's) and a meadow growing on it (assets/hills_meadow.foliage:
+// the foliage editor's, its ground hills.landscape), as Replay's games/landscape3d.lua. rp_land_height puts each crate
+// on the ground where it falls. Left / right: turn round it, up / down: nearer / further, Space: more crates
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *in = rp_node_at(w, "/data/input");
+    double orbit = rp_num(st, "state.orbit"), dist = rp_num(st, "state.dist");
+    if (rp_bool(in, "held.left")) orbit -= dt * 0.7;
+    if (rp_bool(in, "held.right")) orbit += dt * 0.7;
+    if (rp_bool(in, "held.up")) dist = fmax(8, dist - dt * 20);
+    if (rp_bool(in, "held.down")) dist = fmin(120, dist + dt * 20);
+    rp_set_num(st, "state.orbit", orbit);
+    rp_set_num(st, "state.dist", dist);
+    int crates = rp_int(st, "state.crates"), want = rp_int(st, "state.want");
+    long seed = (long)rp_num(st, "state.seed");
+    while (crates < want) {               // (each at a random spot, on the ground there)
+        seed = (seed * 48271) % 2147483647;
+        double x = (seed % 10007) / 10007.0 * 50 - 25;
+        seed = (seed * 48271) % 2147483647;
+        double z = (seed % 10007) / 10007.0 * 50 - 25;
+        crates++;
+        double y = rp_land_height(w, "hills.landscape", x, z) + 0.5;
+        rp_spawn(w, f"/objects/view/crate{crates}".data(),
+                 f"{{ transform3d: {{ x: {x}, y: {y}, z: {z}, ry: {(seed % 628) / 100.0} }}, mesh: {{ value: 'cube', color: [175, 130, 90] }} }}".data());
+    }
+    rp_set_int(st, "state.crates", crates);
+    rp_set_num(st, "state.seed", (double)seed);
+    rp_node *view = rp_node_at(w, "/objects/view");
+    rp_set_num(view, "camera3d.eye[0]", sin(orbit) * dist);
+    rp_set_num(view, "camera3d.eye[1]", 6 + dist * 0.45);
+    rp_set_num(view, "camera3d.eye[2]", cos(orbit) * dist);
+    rp_set_str(rp_node_at(w, "/objects/title"), "text.value", f"{crates} crates on the hills   Space: more, left / right: turn, up / down: zoom".data());
+}

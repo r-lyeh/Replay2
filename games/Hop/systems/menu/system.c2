@@ -1,0 +1,30 @@
+// menu: the options menu (assets/settings.options: open it in the options editor, change it, save: the menu changes
+// at once; rp_options runs it, /objects/hud/menu draws it). Escape, O or the pad's Start opens it; the mouse and pad 1
+// work it; the game waits while it's open. What's applied goes to /data/state's prefs, which the player and the HUD
+// read; its Restart button starts the round again
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *m = rp_node_at(w, "/objects/hud/menu"), *s = rp_node_at(w, "/data/state");
+    if (!m || !s) return;
+    bool was = rp_options_is_open(m);
+    int ne = rp_options(w, m, dt);
+    if (!was && (rp_key_pressed(w, "escape", 1) || rp_key_pressed(w, "o", 1) || rp_key_pressed(w, "pad start", 1))) rp_options_open(m, true);
+    for (int i = 0; i < ne; i++) {
+        char k[40];
+        snprintf(k, sizeof k, "options.events[%d]", i);
+        if (!strcmp(rp_str(m, k), "button:restart")) { rp_set_bool(s, "round.started", false); rp_options_open(m, false); }
+    }
+    const char *ids[] = { "name", "code", "jump", "speed", "hud" };
+    for (int i = 0; i < 5; i++) {
+        char from[64], to[64];
+        snprintf(from, sizeof from, "options.values.%s", ids[i]);
+        snprintf(to, sizeof to, "prefs.%s", ids[i]);
+        if (!rp_has(m, from)) continue;
+        if (i == 3) rp_set_num(s, to, rp_num(m, from));
+        else if (i == 4) rp_set_bool(s, to, rp_bool(m, from));
+        else rp_set_str(s, to, rp_str(m, from));
+    }
+    bool open = rp_options_is_open(m);   // (paused: and the tick after it closes, so its last key isn't a jump)
+    rp_set_bool(s, "prefs.paused", open || was);
+}

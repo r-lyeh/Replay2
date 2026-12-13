@@ -1,0 +1,33 @@
+// balls: roll straight, bounce off the walls, spin as they go. One touching the player (not safe): a life lost,
+// the player back to its start; none left: over.
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *rules = rp_node_at(w, "/data/rules"), *p = rp_node_at(w, "/objects/view/player");
+    if (rp_bool(st, "state.over")) return;
+    double r = rp_num(rules, "rules.ball_r"), lim = rp_num(rules, "rules.arena") - r;
+    double px = rp_num(p, "transform3d.x"), pz = rp_num(p, "transform3d.z"), reach = r + rp_num(rules, "rules.player_r");
+    rp_node *ns[64];
+    int n = rp_select(w, "/objects/view/balls/*", ns, 64);
+    for (int i = 0; i < n; i++) {
+        rp_node *b = ns[i];
+        double vx = rp_num(b, "ball.vx"), vz = rp_num(b, "ball.vz");
+        double x = rp_num(b, "transform3d.x") + vx * dt, z = rp_num(b, "transform3d.z") + vz * dt;
+        if (x < -lim || x > lim) { x = fmax(-lim, fmin(lim, x)); vx = -vx; }
+        if (z < -lim || z > lim) { z = fmax(-lim, fmin(lim, z)); vz = -vz; }
+        rp_set_num(b, "transform3d.x", x); rp_set_num(b, "transform3d.z", z);
+        rp_set_num(b, "ball.vx", vx); rp_set_num(b, "ball.vz", vz);
+        rp_set_num(b, "transform3d.rx", rp_num(b, "transform3d.rx") + vz * dt / r);   // (rolling)
+        rp_set_num(b, "transform3d.rz", rp_num(b, "transform3d.rz") - vx * dt / r);
+        double dx = x - px, dz = z - pz;
+        if (dx * dx + dz * dz < reach * reach && rp_num(p, "player.safe") <= 0) {
+            long long lives = rp_int(st, "state.lives") - 1;
+            rp_set_int(st, "state.lives", lives);
+            if (lives <= 0) { rp_set_bool(st, "state.over", true); rp_set_bool(st, "state.won", false); return; }
+            rp_set_num(p, "transform3d.x", rp_num(p, "player.x0")); rp_set_num(p, "transform3d.z", rp_num(p, "player.z0"));
+            rp_set_num(p, "player.vx", 0); rp_set_num(p, "player.vz", 0);
+            rp_set_num(p, "player.safe", rp_num(rules, "rules.safe"));
+            px = rp_num(p, "player.x0"); pz = rp_num(p, "player.z0");
+        }
+    }
+}

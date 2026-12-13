@@ -1,0 +1,11 @@
+// keeper: the keeper walks (arrows, A / D). The tutorial has you change its speed here, in the Edit panel: the game
+// runs the editor's text when it plays, saved or not
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    double speed = 120;                            // (pixels a second: the tutorial changes this)
+    rp_node *k = rp_node_at(w, "/objects/keeper");
+    double dir = (rp_key_down(w, "right", 0) || rp_key_down(w, "d", 0) ? 1 : 0) - (rp_key_down(w, "left", 0) || rp_key_down(w, "a", 0) ? 1 : 0);
+    rp_set_num(k, "transform.x", fmax(-280, fmin(100, rp_num(k, "transform.x") + dir * speed * dt)));
+    rp_set_num(rp_node_at(w, "/data/state"), "state.speed", speed);
+}

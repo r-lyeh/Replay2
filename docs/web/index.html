@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replay²: a game engine and editor in C and C²</title>
+<meta name="description" content="Replay² is a game engine and editor in C and C², after Replay's ideas, without Lua. SDL3, SDL_GPU and CUI; 2D and 3D; systems that compile while the game runs.">
+<meta name="theme-color" content="#0b0b0c">
+<meta property="og:title" content="Replay²">
+<meta property="og:description" content="A game engine and editor in C and C², after Replay's ideas, without Lua.">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site-config.js"></script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<header data-site></header>
+
+<main class="page">
+
+  <!-- HERO ------------------------------------------------------------ -->
+  <section class="hero">
+    <svg class="hero-ghost" viewBox="0 0 1000 300" aria-hidden="true"><text x="0" y="260" font-size="300">REPLAY²</text></svg>
+    <h1 class="sr-only">Replay²</h1>
+    <div data-lockup></div>
+
+    <p class="lead">A game engine and editor in <span class="tag">C and C²</span>, after Replay's ideas,
+      <span class="tag">without Lua</span>. Systems compile again while the game runs, and every play session
+      is a <span class="tag">replay</span> you can scrub.</p>
+    <p class="sub">SDL3 for the platform, SDL_GPU for drawing, CUI for the editor. 2D and 3D, deterministic math,
+      bit-exact replays.</p>
+
+    <div class="hero-row">
+      <a class="chip on" href="#status"><span class="dot live"></span><b>M6</b> under way: plugins</a>
+      <span class="stamp">work in progress</span>
+    </div>
+
+    <div class="tabs" style="margin-top:var(--s3)">
+      <div class="tab-bar">
+        <button data-tab="win" data-default>windows</button>
+        <button data-tab="nix">linux · macos</button>
+        <button data-tab="run">run</button>
+      </div>
+      <div class="tab-panel" data-tab="win"><div class="cmd"><span class="prompt">&gt;</span><code>Make.bat release</code></div></div>
+      <div class="tab-panel" data-tab="nix"><div class="cmd"><span class="prompt">$</span><code>make release</code></div></div>
+      <div class="tab-panel" data-tab="run"><div class="cmd"><span class="prompt">$</span><code>replay games/pong</code></div></div>
+    </div>
+
+    <div class="timeline" aria-hidden="true"><div class="marks"><span>M0</span><span>M1</span><span>M2</span><span>M3</span><span>M4</span><span>M5</span><span>M6</span></div></div>
+  </section>
+
+  <!-- WHAT IT IS ------------------------------------------------------ -->
+  <section class="band" id="what">
+    <div class="rail"><div class="rail-in"><h2>what it is</h2><p>one editor, one engine, games in C².</p></div></div>
+    <div class="body">
+      <div class="grid c3">
+        <div class="card"><h3><span class="n">01</span>the world</h3>
+          <p>A tree of nodes holding components, kept as a folder of canonical JSON5 files. Every write goes in the undo log; a drag is one step.</p></div>
+        <div class="card"><h3><span class="n">02</span>systems in C²</h3>
+          <p>Game code compiled by C² into sandboxed, deterministic code. Save a system while the game runs and it compiles again and runs on.</p></div>
+        <div class="card"><h3><span class="n">03</span>time</h3>
+          <p>A timeline under the viewport: scrub any tick, change speed, branch from an earlier moment, save the replay.</p></div>
+        <div class="card"><h3><span class="n">04</span>2D</h3>
+          <p>Pictures, atlases, blends, views, fragment-shader materials, tile maps, particles and sounds.</p></div>
+        <div class="card"><h3><span class="n">05</span>3D</h3>
+          <p>Meshes from OBJ, glTF and FBX, skins and animations, a sun with shadows, instancing, a fly camera.</p></div>
+        <div class="card"><h3><span class="n">06</span>plugins</h3>
+          <p>Editor tools in C², compiled again on save while the editor runs: pictures, atlas, particles, sfxr, tile maps, node graphs.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- STATUS ---------------------------------------------------------- -->
+  <section class="band" id="status">
+    <div class="rail"><div class="rail-in"><h2>status</h2><p>milestones, newest first.</p></div></div>
+    <div class="body">
+      <div class="table-wrap"><table>
+        <thead><tr><th>milestone</th><th>what</th><th>state</th></tr></thead>
+        <tbody>
+          <tr><td>M6</td><td>plugins, the Assets panel, node graphs, ui2d</td><td><span class="dot wait"></span> under way</td></tr>
+          <tr><td>M5</td><td>3D: meshes, cameras, shadows, animated models</td><td><span class="dot"></span> done</td></tr>
+          <tr><td>M4</td><td>2D games: pictures, materials, spawning, events</td><td><span class="dot"></span> done</td></tr>
+          <tr><td>M3</td><td>time: the timeline and replays</td><td><span class="dot"></span> done</td></tr>
+          <tr><td>M2</td><td>systems in C²</td><td><span class="dot"></span> done</td></tr>
+          <tr><td>M1</td><td>the world, folder worlds, undo</td><td><span class="dot"></span> done</td></tr>
+          <tr><td>M0</td><td><code>rd</code> on SDL_GPU, CUI, the dockspace</td><td><span class="dot"></span> done</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <!-- BUILD & RUN ----------------------------------------------------- -->
+  <section class="band" id="run">
+    <div class="rail"><div class="rail-in"><h2>build &amp; run</h2><p>everything it needs is in <code>editor/engine/3rd/</code>.</p></div></div>
+    <div class="body">
+      <div class="code">
+        <div class="code-head"><span>shell</span></div>
+<pre><code class="lang-sh">Make.bat                 # Windows, Visual Studio (found by vswhere)
+make                     # Linux, macOS, MinGW
+
+replay                   # the editor, the games/ folder in the Assets panel
+replay games/asteroids   # the editor on a world
+replay --standalone      # just the game
+replay --headless --replay editor/tests/pong.replay.json5
+replay --export out games/asteroids
+replay --test</code></pre>
+      </div>
+      <p class="dim">More in <a href="../README.md">README.md</a>.</p>
+    </div>
+  </section>
+
+  <!-- READ ------------------------------------------------------------ -->
+  <section class="band" id="read">
+    <div class="rail"><div class="rail-in"><h2>read</h2></div></div>
+    <div class="body">
+      <div class="grid c2">
+        <a class="card" href="api.html"><h3>systems api</h3><p>The <code>rp_*</code> functions systems use to reach the world.</p></a>
+        <a class="card" href="../SYSTEMS.md"><h3>writing a system</h3><p>systems/, system.c2, compiling while it plays.</p></a>
+        <a class="card" href="../PLUGINS.md"><h3>writing a plugin</h3><p>plugins/, plugin.c2, the editor's API.</p></a>
+        <a class="card" href="../DESIGN.md"><h3>design</h3><p>The plan, from Replay to Replay².</p></a>
+      </div>
+    </div>
+  </section>
+
+  <!-- NEXT ------------------------------------------------------------ -->
+  <section class="band" id="next">
+    <div class="rail"><div class="rail-in"><h2>next</h2><p>to be announced.</p></div></div>
+    <div class="body">
+      <dl class="kv">
+        <dt>3D content</dt><dd><span class="redact" style="width:28ch"></span></dd>
+        <dt>editor basics</dt><dd><span class="redact" style="width:20ch"></span></dd>
+        <dt>export</dt><dd><span class="redact" style="width:34ch"></span></dd>
+        <dt>gameplay</dt><dd><span class="redact" style="width:16ch"></span></dd>
+      </dl>
+    </div>
+  </section>
+
+</main>
+
+<footer data-site></footer>
+</body>
+</html>

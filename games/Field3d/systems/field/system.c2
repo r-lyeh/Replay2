@@ -1,0 +1,26 @@
+// field: 32 x 32 cubes (made when the game starts: /objects/view/field/c<i>), a wave running through them. One
+// mesh, many copies: rd_sdl draws them all in one instanced draw (and one more for their shadows)
+#import "replay"
+
+enum { N = 32 };
+
+void tick(rp_world *w, double dt) {
+    rp_node *field = rp_node_at(w, "/objects/view/field");
+    if (!field) {
+        field = rp_spawn(w, "/objects/view/field", NULL);
+        for (int z = 0; z < N; z++)
+            for (int x = 0; x < N; x++) {
+                int r = 70 + x * 5, g = 90 + z * 4, b = 230 - x * 3;
+                rp_spawn(w, f"/objects/view/field/c{z * N + x}".data(),
+                         f"{{ transform3d: {{ x: {(x - 15.5) * 0.6}, z: {(z - 15.5) * 0.6}, s: 0.4 }}, mesh: {{ value: 'cube', color: [{r}, {g}, {b}] }} }}".data());
+            }
+    }
+    rp_node *cubes[N * N];
+    int n = rp_children(w, field, cubes, N * N);
+    double t = rp_time(w);
+    for (int i = 0; i < n; i++) {
+        double x = i % N, z = i / N;
+        rp_set_num(cubes[i], "transform3d.y", 0.5 + 0.6 * sin(t * 2.0 - (x + z) * 0.25));
+        rp_set_num(cubes[i], "transform3d.ry", t + (x - z) * 0.1);
+    }
+}

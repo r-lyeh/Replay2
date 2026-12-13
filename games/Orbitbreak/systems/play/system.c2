@@ -1,0 +1,139 @@
+// play: the rules (Replay's orbitbreak: the same numbers). Rings close in on the core, each with a gap: be in it when
+// it passes the orbit (the combo grows) or the core is breached. The spark riding each gap fills the pulse (Space),
+// which breaks the rings near the orbit. The arena spins, faster, and flips now and then. R (or Space) again.
+// The state: /data/state's game (numbers), rings ([r, gap, width, speed, scored] each), sparks ([a, r, speed]),
+// bits (particles: [x, y, vx, vy, life, kind, size]; kind 0 cyan, 1 gold, 2 red)
+#import "replay"
+
+enum { MAXR = 64, MAXS = 64, MAXB = 400 };
+static const double R = 78, PI = 3.14159265358979;
+typedef struct ring { double r, gap, width, speed, scored; bool dead; } ring;
+typedef struct spark { double a, r, speed; } spark;
+typedef struct bit { double x, y, vx, vy, life, kind, size; } bit;
+static ring rings[MAXR]; static spark sparks[MAXS]; static bit bits[MAXB];
+static int nr, ns, nb;
+static char buf[65536];
+
+static double rnd(rp_node *s) {           // 0..1 on the state's seed (a rewind replays it)
+    long long v = rp_int(s, "game.seed") * 16807 % 2147483647;
+    rp_set_int(s, "game.seed", v);
+    return (double)v / 2147483647;
+}
+static double wrap(double a) { return atan2(sin(a), cos(a)); }
+static void bit_at(rp_node *s, double x, double y, int kind, double size) {
+    if (nb >= MAXB) return;
+    bit *b = &bits[nb++];
+    b->x = x; b->y = y; b->vx = (rnd(s) - 0.5) * 170; b->vy = (rnd(s) - 0.5) * 170; b->life = 0.45 + rnd(s) * 0.4; b->kind = kind; b->size = size;
+}
+static void load(rp_node *s) {
+    nr = rp_count(s, "rings") / 5; ns = rp_count(s, "sparks") / 3; nb = rp_count(s, "bits") / 7;
+    if (nr > MAXR) nr = MAXR; if (ns > MAXS) ns = MAXS; if (nb > MAXB) nb = MAXB;
+    for (int i = 0; i < nr; i++) { double *f = &rings[i].r; for (int k = 0; k < 5; k++) f[k] = rp_num(s, f"rings[{i * 5 + k}]".data()); rings[i].dead = false; }
+    for (int i = 0; i < ns; i++) { double *f = &sparks[i].a; for (int k = 0; k < 3; k++) f[k] = rp_num(s, f"sparks[{i * 3 + k}]".data()); }
+    for (int i = 0; i < nb; i++) { double *f = &bits[i].x; for (int k = 0; k < 7; k++) f[k] = rp_num(s, f"bits[{i * 7 + k}]".data()); }
+}
+static void put_list(rp_node *s, const char *name, const double *v, int stride, int n, int stride_mem) {
+    int at = 0;
+    at += snprintf(buf + at, sizeof buf - at, "[");
+    for (int i = 0; i < n && at < (int)sizeof buf - 64; i++)
+        for (int k = 0; k < stride; k++) at += snprintf(buf + at, sizeof buf - at, "%s%.4f", i || k ? "," : "", v[i * stride_mem + k]);
+    snprintf(buf + at, sizeof buf - at, "]");
+    rp_set_json(s, name, buf);
+}
+static void reset(rp_node *s) {
+    rp_set_json(s, "game", f"{{ t: 0, angle: {-PI / 2}, score: 0, best: {rp_int(s, \"game.best\")}, combo: 1, energy: 1, pulse: 0, spawn: 1, dead: false, flash: 0, near: 0, spin: 0, spin_dir: 1, flip_in: 8, seed: {rp_int(s, \"game.seed\")} }}".data());
+    nr = ns = nb = 0;
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state");
+    if (!s) return;
+    load(s);
+    bool dead = rp_bool(s, "game.dead");
+    if (dead && rp_pressed(w, "again", 0)) { reset(s); dead = false; }
+    else if (!dead && rp_num(s, "game.energy") >= 1 && rp_pressed(w, "pulse", 0)) {   // a full pulse: the rings near the orbit break
+        rp_set_num(s, "game.energy", 0); rp_set_num(s, "game.pulse", 0.48); rp_set_num(s, "game.flash", 0.22);
+        for (int i = 0; i < nr; i++) if (fabs(rings[i].r - R) < 110) rings[i].dead = true;
+        double a = rp_num(s, "game.angle");
+        for (int i = 0; i < 32; i++) bit_at(s, cos(a) * R, sin(a) * R, 0, 1 + rnd(s) * 3);
+        rp_sound(w, "pulse", 0.5);
+    }
+    if (dt > 0.035) dt = 0.035;
+    double t = rp_num(s, "game.t") + dt;
+    rp_set_num(s, "game.t", t);
+    rp_set_num(s, "game.flash", fmax(0, rp_num(s, "game.flash") - dt));
+    rp_set_num(s, "game.pulse", fmax(0, rp_num(s, "game.pulse") - dt));
+    double energy = rp_num(s, "game.energy");
+    if (energy < 1) rp_set_num(s, "game.energy", fmin(1, energy + dt * 0.11));
+    if (!dead) {
+        double turn = rp_axis(w, "left", "right", 0);
+        double angle = rp_num(s, "game.angle") + turn * 4.2 * dt;
+        rp_set_num(s, "game.angle", angle);
+        double dir = rp_num(s, "game.spin_dir");
+        rp_set_num(s, "game.spin", rp_num(s, "game.spin") + dir * (0.35 + fmin(1.2, t * 0.012)) * dt);
+        double flip = rp_num(s, "game.flip_in") - dt;
+        if (flip <= 0) { rp_set_num(s, "game.spin_dir", -dir); flip = 5 + rnd(s) * 6; }
+        rp_set_num(s, "game.flip_in", flip);
+        double spawn = rp_num(s, "game.spawn") - dt;
+        if (spawn <= 0) {                 // a new ring, its gap somewhere, narrower as time goes
+            double gap = rnd(s) * PI * 2, width = fmax(0.43, 0.9 - t * 0.002), speed = 45 + fmin(115, t * 1.5);
+            if (nr < MAXR) { rings[nr].r = 340; rings[nr].gap = gap; rings[nr].width = width; rings[nr].speed = speed; rings[nr].scored = 0; rings[nr].dead = false; nr++; }
+            if (ns < MAXS) { sparks[ns].a = gap; sparks[ns].r = 340; sparks[ns].speed = speed; ns++; }
+            spawn = fmax(0.52, 1.18 - t * 0.008) + rnd(s) * 0.3;
+        }
+        rp_set_num(s, "game.spawn", spawn);
+        double combo = rp_num(s, "game.combo"), score = rp_num(s, "game.score") + dt * 10 * combo;
+        double px = cos(angle) * R, py = sin(angle) * R;
+        for (int i = 0; i < nr; i++) {
+            ring *r = &rings[i];
+            r->r -= r->speed * dt;
+            if (!r->scored && r->r < R) {   // it reaches the orbit: in its gap, or not
+                r->scored = 1;
+                if (fabs(wrap(angle - r->gap)) < r->width / 2) {
+                    combo = fmin(9, combo + 1);
+                    score += 80 * combo;
+                    rp_set_num(s, "game.near", 0.3);
+                    for (int k = 0; k < 8; k++) bit_at(s, px, py, 1, 2);
+                    rp_sound(w, "pass", 0.3);
+                } else {
+                    dead = true;
+                    rp_set_bool(s, "game.dead", true); rp_set_num(s, "game.flash", 0.5);
+                    for (int k = 0; k < 42; k++) bit_at(s, px, py, 2, 2 + rnd(s) * 3);
+                    if (floor(score) > rp_num(s, "game.best")) rp_set_int(s, "game.best", (long long)floor(score));
+                    rp_sound(w, "breach", 0.6);
+                }
+            }
+        }
+        int k = 0;
+        for (int i = 0; i < nr; i++) if (rings[i].r > -20 && !rings[i].dead) rings[k++] = rings[i];
+        nr = k;
+        k = 0;
+        for (int i = 0; i < ns; i++) {
+            spark *sp = &sparks[i];
+            sp->r -= sp->speed * dt;
+            if (fabs(sp->r - R) < 10 && fabs(wrap(angle - sp->a)) < 0.24) {   // caught: score, and the pulse fills
+                score += 150 * combo;
+                rp_set_num(s, "game.energy", fmin(1, rp_num(s, "game.energy") + 0.32));
+                for (int j = 0; j < 12; j++) bit_at(s, px, py, 1, 2);
+                rp_sound(w, "spark", 0.3);
+            } else if (sp->r > R - 12) sparks[k++] = *sp;
+        }
+        ns = k;
+        rp_set_num(s, "game.combo", combo);
+        rp_set_num(s, "game.score", score);
+        double near = rp_num(s, "game.near");
+        if (near > 0) rp_set_num(s, "game.near", near - dt);
+    }
+    int k = 0;
+    for (int i = 0; i < nb; i++) {
+        bit *b = &bits[i];
+        b->x += b->vx * dt; b->y += b->vy * dt; b->life -= dt;
+        if (b->life > 0) bits[k++] = *b;
+    }
+    nb = k;
+    double rv[MAXR * 5];
+    for (int i = 0; i < nr; i++) { rv[i * 5] = rings[i].r; rv[i * 5 + 1] = rings[i].gap; rv[i * 5 + 2] = rings[i].width; rv[i * 5 + 3] = rings[i].speed; rv[i * 5 + 4] = rings[i].scored; }
+    put_list(s, "rings", rv, 5, nr, 5);
+    put_list(s, "sparks", &sparks[0].a, 3, ns, 3);
+    put_list(s, "bits", &bits[0].x, 7, nb, 7);
+}

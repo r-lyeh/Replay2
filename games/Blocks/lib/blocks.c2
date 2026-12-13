@@ -1,0 +1,71 @@
+// blocks: what a piece is and what it can do (Replay's typed Teal module /data/lib/blocks, in C²: `#import "blocks"`).
+// The board is a string of rows * cols digits (0 empty, 1..7 a piece) in /data/state's state.board; a piece is its
+// kind (1..7: I O T S Z J L), its turn (0..3, a quarter each) and its box's top left (x, y) in cells
+#import "replay"
+
+[[export]] typedef struct blocks_piece { int kind, turn, x, y; } blocks_piece;
+static const char *SHAPES[7][4] = {
+    { "....", "####", "....", "...." },   // I
+    { "##", "##", NULL, NULL },           // O
+    { ".#.", "###", "...", NULL },        // T
+    { ".##", "##.", "...", NULL },        // S
+    { "##.", ".##", "...", NULL },        // Z
+    { "#..", "###", "...", NULL },        // J
+    { "..#", "###", "...", NULL },        // L
+};
+static const int COLORS[7][3] = { { 90, 220, 230 }, { 240, 220, 90 }, { 180, 110, 230 }, { 110, 220, 110 }, { 235, 90, 90 }, { 90, 130, 235 }, { 240, 160, 70 } };
+
+[[export]] int blocks_color(int kind, int c) { return kind >= 1 && kind <= 7 ? COLORS[kind - 1][c] : 0; }
+// the cells a piece covers: xy[2 * i], xy[2 * i + 1] on the board; -> how many (4)
+[[export]] int blocks_cells(const blocks_piece *p, int *xy) {
+    if (p->kind < 1 || p->kind > 7) return 0;
+    int n = 0, box = 0;
+    while (box < 4 && SHAPES[p->kind - 1][box]) box++;
+    for (int r = 0; r < box; r++)
+        for (int c = 0; c < box; c++) {
+            if (SHAPES[p->kind - 1][r][c] != '#') continue;
+            int x = c, y = r;
+            for (int t = 0; t < ((p->turn % 4) + 4) % 4; t++) { int nx = box - 1 - y; y = x; x = nx; }   // a quarter turn clockwise
+            xy[n * 2] = p->x + x; xy[n * 2 + 1] = p->y + y; n++;
+        }
+    return n;
+}
+[[export]] int blocks_at(const char *b, int cols, int x, int y) {
+    int i = y * cols + x;
+    return y >= 0 && x >= 0 && x < cols && i < (int)strlen(b) ? b[i] - '0' : 0;
+}
+// does it fit there: inside the well, on empty cells (above the top is fine)
+[[export]] bool blocks_fits(const char *b, const blocks_piece *p, int cols, int rows) {
+    int xy[8], n = blocks_cells(p, xy);
+    for (int i = 0; i < n; i++) {
+        int x = xy[i * 2], y = xy[i * 2 + 1];
+        if (x < 0 || x >= cols || y >= rows) return false;
+        if (y >= 0 && blocks_at(b, cols, x, y) != 0) return false;
+    }
+    return true;
+}
+// turn it by dir (1 or -1) if it fits, nudged sideways if it must be
+[[export]] bool blocks_try_turn(const char *b, blocks_piece *p, int dir, int cols, int rows) {
+    int was = p->turn, wx = p->x;
+    static const int nudge[5] = { 0, -1, 1, -2, 2 };
+    p->turn = ((p->turn + dir) % 4 + 4) % 4;
+    for (int i = 0; i < 5; i++) { p->x = wx + nudge[i]; if (blocks_fits(b, p, cols, rows)) return true; }
+    p->turn = was; p->x = wx;
+    return false;
+}
+// remove the full rows (new empty ones on top): how many went. b: rows * cols digits, changed in place
+[[export]] int blocks_clear_full(char *b, int cols, int rows) {
+    int n = 0;
+    for (int y = rows - 1; y >= 0;) {
+        bool full = true;
+        for (int x = 0; x < cols; x++) if (b[y * cols + x] == '0') full = false;
+        if (!full) { y--; continue; }
+        memmove(b + cols, b, (size_t)(y * cols));
+        memset(b, '0', (size_t)cols);
+        n++;
+    }
+    return n;
+}
+// the piece in /data/state, in and out
+[[export]] void blocks_get(rp_node *s, blocks_piece *p) { p->kind = (int)rp_int(s, "state.kind"); p->turn = (int)rp_int(s, "state.turn"); p->x = (int)rp_int(s, "state.x"); p->y = (int)rp_int(s, "state.y"); }
+[[export]] void blocks_put(rp_node *s, const blocks_piece *p) { rp_set_int(s, "state.kind", p->kind); rp_set_int(s, "state.turn", p->turn); rp_set_int(s, "state.x", p->x); rp_set_int(s, "state.y", p->y); }

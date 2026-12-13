@@ -1,0 +1,149 @@
+// collide.c2: 2D collision helpers for systems: `#import "collide"` (beside #import "replay"). Overlaps with a
+// push-out, swept tests (nothing tunnels at speed), rays, reflect and slide, and nodes' shapes (their rect or
+// circle at their transform). Plain math: the same as Replay's runtime/collide.lua, as C².
+//
+// Boxes are a middle and half sizes (x, y, hw, hh), axis-aligned; circles x, y, r. A hit gives the normal
+// (nx, ny: unit, from the second shape to the first) and the depth to move the first along it to part them;
+// a sweep or a ray gives t, the fraction of the move where they touch (0: they overlap already).
+//   collide_box_box(ax, ay, ahw, ahh, bx, by, bhw, bhh)       collide_circle_circle(ax, ay, ar, bx, by, br)
+//   collide_circle_box(cx, cy, r, bx, by, hw, hh)             -> rp_hit { hit, nx, ny, depth }
+//   collide_point_box(px, py, bx, by, hw, hh), collide_point_circle(px, py, cx, cy, r)   -> inside?
+//   collide_ray_box(x1, y1, x2, y2, bx, by, hw, hh), collide_ray_circle(x1, y1, x2, y2, cx, cy, r)
+//   collide_sweep_box_box(ax, ay, ahw, ahh, dx, dy, bx, by, bhw, bhh)
+//   collide_sweep_circle_circle(ax, ay, ar, dx, dy, bx, by, br)
+//   collide_sweep_circle_box(cx, cy, r, dx, dy, bx, by, hw, hh)   -> rp_hit { hit, t, nx, ny }
+//   collide_reflect(&vx, &vy, nx, ny, bounce)   (only when moving into it)   collide_slide(&vx, &vy, nx, ny)
+//   collide_shape(n) -> rp_shape { kind: 0 none, 1 box, 2 circle; x, y, hw, hh, r }   (rect / circle at transform)
+//   collide_nodes(a, b) -> rp_hit   (two nodes' shapes)
+#import "replay"
+#include <math.h>
+
+[[export]] typedef struct rp_hit { bool hit; double nx, ny, depth, t; } rp_hit;
+[[export]] typedef struct rp_shape { int kind; double x, y, hw, hh, r; } rp_shape;
+
+static rp_hit none_(void) { rp_hit h = { 0 }; h.t = 1; return h; }
+static rp_hit hit_(double nx, double ny, double depth, double t) { rp_hit h = { true, nx, ny, depth, t }; return h; }
+static double clamp_(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+[[export]] bool collide_point_box(double px, double py, double bx, double by, double hw, double hh) {
+    return fabs(px - bx) <= hw && fabs(py - by) <= hh;
+}
+[[export]] bool collide_point_circle(double px, double py, double cx, double cy, double r) {
+    return (px - cx) * (px - cx) + (py - cy) * (py - cy) <= r * r;
+}
+
+[[export]] rp_hit collide_circle_circle(double ax, double ay, double ar, double bx, double by, double br) {
+    double dx = ax - bx, dy = ay - by, d = sqrt(dx * dx + dy * dy);
+    if (d >= ar + br) return none_();
+    if (d < 1e-9) return hit_(0, -1, ar + br, 0);              // (the same middle: up)
+    return hit_(dx / d, dy / d, ar + br - d, 0);
+}
+
+[[export]] rp_hit collide_circle_box(double cx, double cy, double r, double bx, double by, double hw, double hh) {
+    double qx = clamp_(cx, bx - hw, bx + hw), qy = clamp_(cy, by - hh, by + hh);
+    double dx = cx - qx, dy = cy - qy, d2 = dx * dx + dy * dy;
+    if (d2 > 0) {                                               // the middle outside: to the nearest point
+        if (d2 >= r * r) return none_();
+        double d = sqrt(d2);
+        return hit_(dx / d, dy / d, r - d, 0);
+    }
+    double ox = hw - fabs(cx - bx), oy = hh - fabs(cy - by);    // inside: out by the nearest side
+    if (ox < oy) return hit_(cx < bx ? -1 : 1, 0, ox + r, 0);
+    return hit_(0, cy < by ? -1 : 1, oy + r, 0);
+}
+
+[[export]] rp_hit collide_box_box(double ax, double ay, double ahw, double ahh, double bx, double by, double bhw, double bhh) {
+    double ox = ahw + bhw - fabs(ax - bx), oy = ahh + bhh - fabs(ay - by);
+    if (ox <= 0 || oy <= 0) return none_();
+    if (ox < oy) return hit_(ax < bx ? -1 : 1, 0, ox, 0);
+    return hit_(0, ay < by ? -1 : 1, oy, 0);
+}
+
+[[export]] rp_hit collide_ray_box(double x1, double y1, double x2, double y2, double bx, double by, double hw, double hh) {
+    double dx = x2 - x1, dy = y2 - y1, tmin = 0, tmax = 1, nx = 0, ny = 0;
+    if (collide_point_box(x1, y1, bx, by, hw, hh)) return hit_(0, 0, 0, 0);
+    double d[2] = { dx, dy }, o[2] = { x1, y1 }, lo[2] = { bx - hw, by - hh }, hi[2] = { bx + hw, by + hh };
+    for (int a = 0; a < 2; a++) {
+        if (fabs(d[a]) < 1e-12) { if (o[a] < lo[a] || o[a] > hi[a]) return none_(); continue; }
+        double t1 = (lo[a] - o[a]) / d[a], t2 = (hi[a] - o[a]) / d[a], n = -1;
+        if (t1 > t2) { double s = t1; t1 = t2; t2 = s; n = 1; }
+        if (t1 > tmin) { tmin = t1; nx = a == 0 ? n : 0; ny = a == 1 ? n : 0; }
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) return none_();
+    }
+    return hit_(nx, ny, 0, tmin);
+}
+
+[[export]] rp_hit collide_ray_circle(double x1, double y1, double x2, double y2, double cx, double cy, double r) {
+    double dx = x2 - x1, dy = y2 - y1, fx = x1 - cx, fy = y1 - cy;
+    double a = dx * dx + dy * dy, b = 2 * (fx * dx + fy * dy), c = fx * fx + fy * fy - r * r;
+    if (c <= 0) return hit_(0, 0, 0, 0);                        // (it starts inside)
+    if (a < 1e-12) return none_();
+    double disc = b * b - 4 * a * c;
+    if (disc < 0) return none_();
+    double t = (-b - sqrt(disc)) / (2 * a);
+    if (t < 0 || t > 1) return none_();
+    double hx = x1 + dx * t - cx, hy = y1 + dy * t - cy, l = sqrt(hx * hx + hy * hy);
+    return hit_(l > 0 ? hx / l : 0, l > 0 ? hy / l : -1, 0, t);
+}
+
+[[export]] rp_hit collide_sweep_box_box(double ax, double ay, double ahw, double ahh, double dx, double dy, double bx, double by, double bhw, double bhh) {
+    rp_hit o = collide_box_box(ax, ay, ahw, ahh, bx, by, bhw, bhh);
+    if (o.hit) { o.t = 0; return o; }
+    return collide_ray_box(ax, ay, ax + dx, ay + dy, bx, by, ahw + bhw, ahh + bhh);   // (a point against the box grown)
+}
+[[export]] rp_hit collide_sweep_circle_circle(double ax, double ay, double ar, double dx, double dy, double bx, double by, double br) {
+    rp_hit o = collide_circle_circle(ax, ay, ar, bx, by, br);
+    if (o.hit) { o.t = 0; return o; }
+    return collide_ray_circle(ax, ay, ax + dx, ay + dy, bx, by, ar + br);
+}
+[[export]] rp_hit collide_sweep_circle_box(double cx, double cy, double r, double dx, double dy, double bx, double by, double hw, double hh) {
+    rp_hit o = collide_circle_box(cx, cy, r, bx, by, hw, hh);
+    if (o.hit) { o.t = 0; return o; }
+    // the box grown by r (its sides), then its corners as circles: the first touch
+    rp_hit best = none_();
+    rp_hit s = collide_ray_box(cx, cy, cx + dx, cy + dy, bx, by, hw + r, hh);
+    if (s.hit && s.t < best.t) best = s;
+    s = collide_ray_box(cx, cy, cx + dx, cy + dy, bx, by, hw, hh + r);
+    if (s.hit && s.t < best.t) best = s;
+    for (int i = 0; i < 4; i++) {
+        s = collide_ray_circle(cx, cy, cx + dx, cy + dy, bx + (i & 1 ? hw : -hw), by + (i & 2 ? hh : -hh), r);
+        if (s.hit && s.t < best.t) best = s;
+    }
+    return best;
+}
+
+[[export]] void collide_reflect(double *vx, double *vy, double nx, double ny, double bounce) {
+    double d = *vx * nx + *vy * ny;
+    if (d >= 0) return;                                         // (moving away: nothing)
+    *vx -= (1 + bounce) * d * nx;
+    *vy -= (1 + bounce) * d * ny;
+}
+[[export]] void collide_slide(double *vx, double *vy, double nx, double ny) {
+    double d = *vx * nx + *vy * ny;
+    if (d >= 0) return;
+    *vx -= d * nx;
+    *vy -= d * ny;
+}
+
+[[export]] rp_shape collide_shape(rp_node *n) {
+    rp_shape s = { 0 };
+    if (!n) return s;
+    double sx = rp_has(n, "transform") ? rp_num(n, "transform.sx") : 1, sy = rp_has(n, "transform") ? rp_num(n, "transform.sy") : 1;
+    if (sx == 0) sx = 1;
+    if (sy == 0) sy = 1;
+    s.x = rp_num(n, "transform.x"); s.y = rp_num(n, "transform.y");
+    if (rp_has(n, "rect")) { s.kind = 1; s.hw = rp_num(n, "rect.w") * fabs(sx) / 2; s.hh = rp_num(n, "rect.h") * fabs(sy) / 2; }
+    else if (rp_has(n, "circle")) { s.kind = 2; s.r = rp_num(n, "circle.r") * fabs(sx); s.hw = s.hh = s.r; }
+    return s;
+}
+[[export]] rp_hit collide_nodes(rp_node *a, rp_node *b) {
+    rp_shape p = collide_shape(a), q = collide_shape(b);
+    if (!p.kind || !q.kind) return none_();
+    if (p.kind == 1 && q.kind == 1) return collide_box_box(p.x, p.y, p.hw, p.hh, q.x, q.y, q.hw, q.hh);
+    if (p.kind == 2 && q.kind == 2) return collide_circle_circle(p.x, p.y, p.r, q.x, q.y, q.r);
+    if (p.kind == 2) return collide_circle_box(p.x, p.y, p.r, q.x, q.y, q.hw, q.hh);
+    rp_hit h = collide_circle_box(q.x, q.y, q.r, p.x, p.y, p.hw, p.hh);   // (a box against a circle: the other way)
+    h.nx = -h.nx; h.ny = -h.ny;
+    return h;
+}

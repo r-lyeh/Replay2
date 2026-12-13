@@ -1,0 +1,20 @@
+// mushrooms: those the fox touches are found (hidden), a point each; R: all of them back
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *fox = rp_node_at(w, "/objects/view/fox"), *s = rp_node_at(w, "/data/state"), *ns[64];
+    if (!fox || !s) return;
+    int n = rp_select(w, "/objects/view/mushrooms/*", ns, 64), found = 0;
+    bool again = rp_pressed(w, "again", 0);
+    for (int i = 0; i < n; i++) {
+        if (again) rp_unset(ns[i], "hidden");
+        double dx = rp_num(ns[i], "transform3d.x") - rp_num(fox, "transform3d.x"), dz = rp_num(ns[i], "transform3d.z") - rp_num(fox, "transform3d.z");
+        if (!rp_bool(ns[i], "hidden") && dx * dx + dz * dz < 0.64 && rp_num(fox, "transform3d.y") < 0.6) {
+            rp_set_bool(ns[i], "hidden", true);
+            rp_sound(w, "found", 0.5);
+        }
+        found += rp_bool(ns[i], "hidden");
+    }
+    rp_set_int(s, "game.found", found);
+    rp_set_str(rp_node_at(w, "/objects/hud/score"), "text.value", found == n ? "all of them! R: again" : f"mushrooms {found}/{n}".data());
+}

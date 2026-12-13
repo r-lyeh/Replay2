@@ -1,0 +1,119 @@
+// runtime/coro.c2: coroutines, functions that pause and continue later, each on a stack of its own
+// (minicoro, in 3rd/).  A game's cutscenes, AI and dialogs read as straight code instead of state
+// machines: the coroutine runs until co_yield(), and the next co_resume() continues right after it.
+//
+//   void patrol(void *arg) { for (int i = 0; i < 3; i++) { walk_to(i); co_yield(); } }
+//   co *c = co_create(patrol);
+//   while (c.resume()) next_frame();       // co_resume: true while it can go on, false once it returned
+//   c.free();
+//
+// A closure brings what it needs along, with no `void *`:
+//
+//   co *c = co_create([hero, steps = 3]() { for (int i : 0..steps) { hero.walk(); co_yield(); } });
+//
+// A hot reload is refused while a coroutine is suspended: its stack returns into the old program.
+// Let it finish (or co_free it) first.  Stacks are 1 MB unless co_create says otherwise; the system
+// only backs the pages a coroutine actually touches, so a shallow one costs a few KB of RAM.
+// A module: #import "runtime/coro" (part of #import "runtime").
+
+[[export]] enum { CO_DEAD, CO_NORMAL, CO_RUNNING, CO_SUSPENDED };   // co_status()
+[[export]] struct co { int opaque_; };                              // only ever used through a pointer
+
+void *__c2_co_create(void (*fn)(void *), void *arg, size_t stack);  // the host's glue (c2.c)
+int __c2_co_resume(void *c);
+void __c2_co_yield(void);
+int __c2_co_status(void *c);
+void *__c2_co_arg(void *c, void (*fn)(void *));                     // what c gives fn, if that's what it runs
+void *__c2_co_running(void);
+void __c2_co_destroy(void *c);
+
+// a coroutine that will run fn(arg); NULL if out of memory.  It starts at the first co_resume.
+[[export]] co *co_create(void (*fn)(void *arg), void *arg = NULL, size_t stack = 0) {
+    return (co *)__c2_co_create(fn, arg, stack);
+}
+// runs c until its next co_yield() or its end: true if it can be resumed again
+[[export]] bool co_resume(co *c) { return __c2_co_resume(c) != 0; }
+// inside a coroutine: pause here, back to whoever called co_resume
+[[export]] void co_yield(void) { __c2_co_yield(); }
+[[export]] int co_status(co *c) { return __c2_co_status(c); }
+[[export]] bool co_done(co *c) { return __c2_co_status(c) == CO_DEAD; }
+// the running coroutine, NULL outside of one
+[[export]] co *co_running(void) { return (co *)__c2_co_running(); }
+// one that runs a closure (runtime/closure.c2) keeps a copy of it, freed with the coroutine
+struct co_owned_ { void (*run)(co_owned_ *o); void (*drop)(co_owned_ *o); };
+void co_run_owned_(void *p) { co_owned_ *o = p; o->run(o); }
+// frees c and its stack (a suspended one is dropped where it was)
+[[export]] void co_free(co *c) {
+    co_owned_ *o = __c2_co_arg(c, co_run_owned_);
+    __c2_co_destroy(c);
+    if (o) o->drop(o);
+}
+
+#ifdef __C2_CLOSURES__                       // (the program has closures)
+#import "closure"
+// co_create([a, b]() { ... co_yield(); ... }): the coroutine keeps the closure, and co_free lets it go
+struct co_closure_ { co_owned_ head; closure(void()) f; };
+void co_closure_run_(co_owned_ *o) { ((co_closure_ *)o)->f(); }
+void co_closure_drop_(co_owned_ *o) { ((co_closure_ *)o)->f = NULL; free(o); }
+[[export]] co *co_create(closure(void()) f, size_t stack = 0) {
+    co_closure_ *o = calloc(1, sizeof *o);
+    if (!o) return NULL;
+    o->head.run = co_closure_run_, o->head.drop = co_closure_drop_, o->f = f;
+    co *c = (co *)__c2_co_create(co_run_owned_, o, stack);
+    if (!c) co_closure_drop_(&o->head);
+    return c;
+}
+
+// int squares(int n) [[yield]] { ... yield i * i; ... }: what squares(5) returns is a closure that holds one of these.
+// Copies of it share the coroutine; the last one frees it, wherever it paused.
+struct co_gen_ { co_owned_ head; closure(void()) f; const char *type; void *out; int refs; bool gave; co *c; };
+[[export]] struct __c2_yields_ { co_gen_ *g; };
+void co_gen_run_(co_owned_ *o) { ((co_gen_ *)o)->f(); }
+void co_gen_drop_(co_owned_ *o) { ((co_gen_ *)o)->f = NULL; free(o); }
+[[export]] [[destructor]] void __c2_yields_free(__c2_yields_ *p) {
+    co_gen_ *g = p->g;
+    p->g = NULL;
+    if (g && !--g->refs) co_free(g->c);
+}
+[[export]] [[copy]] __c2_yields_ __c2_yields_copy(const __c2_yields_ *p) { if (p->g) p->g->refs++; return (__c2_yields_){p->g}; }
+[[export]] __c2_yields_ __c2_yield_new_(closure(void()) f, const char *type) {
+    co_gen_ *g = calloc(1, sizeof *g);
+    if (g) {
+        g->head.run = co_gen_run_, g->head.drop = co_gen_drop_, g->f = f, g->type = type, g->refs = 1;
+        g->c = (co *)__c2_co_create(co_run_owned_, g, 0);
+    }
+    if (!g || !g->c) { fprintf(stderr, "[[yield]]: out of memory for a coroutine\n"); abort(); }
+    return (__c2_yields_){g};
+}
+// on to the next yield: true, with its value in *out; false once it has ended
+[[export]] bool __c2_yield_step_(__c2_yields_ y, void *out) {
+    co_gen_ *g = y.g;
+    int st = co_status(g->c);
+    if (st == CO_DEAD) return false;
+    if (st != CO_SUSPENDED) { fprintf(stderr, "[[yield]]: a coroutine asked itself for its next value\n"); abort(); }
+    g->refs++;                                                       // (its last holder may go while it runs)
+    g->out = out, g->gave = false;
+    bool on = co_resume(g->c);
+    g->out = NULL;
+    if (on && !g->gave && strcmp(g->type, "void")) { fprintf(stderr, "[[yield]]: co_yield() in a coroutine that gives '%s': yield a value\n", g->type); abort(); }
+    __c2_yields_free(&(__c2_yields_){g});
+    return on;
+}
+// where the running coroutine's value goes (NULL: nowhere), checked: `yield v;` in a function called by a coroutine
+[[export]] void *__c2_yield_out_(const char *type, const char *at) {
+    co *c = co_running();
+    if (!c) { fprintf(stderr, "%s: yield outside a coroutine: this function has to be called by a [[yield]] one\n", at); abort(); }
+    co_owned_ *o = __c2_co_arg(c, co_run_owned_);
+    co_gen_ *g = o && o->run == co_gen_run_ ? (co_gen_ *)o : NULL;
+    const char *has = g ? g->type : "void";
+    if (type && strcmp(has, type)) {
+        if (strcmp(has, "void")) fprintf(stderr, "%s: yield of '%s' in a coroutine that gives '%s'\n", at, type, has);
+        else fprintf(stderr, "%s: yield of '%s' in a coroutine that gives no values\n", at, type);
+        abort();
+    }
+    if (!type && strcmp(has, "void")) { fprintf(stderr, "%s: yield without a value in a coroutine that gives '%s'\n", at, has); abort(); }
+    if (g) g->gave = true;
+    return g ? g->out : NULL;
+}
+[[export]] void __c2_yield_(void) { __c2_co_yield(); }
+#endif
