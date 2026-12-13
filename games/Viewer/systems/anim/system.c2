@@ -1,0 +1,42 @@
+// anim: an animated model plays its clips (its animator's t goes on). C: the next clip; P: pause; , and . a frame
+// back and on (1/30 s, paused); [ and ]: slower, faster (an eighth to 4 times). The clip and how it plays shown.
+// B: its bones (rp_joint: a line from each joint to its parent, a cross at each), seen through it (x-ray lines).
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *m = rp_node_at(w, "/objects/view/model"), *info = rp_node_at(w, "/objects/clip");
+    if (rp_key_pressed(w, "b", 0)) rp_set_bool(st, "state.bones", !rp_bool(st, "state.bones"));
+    if (rp_bool(st, "state.bones")) {
+        int nj = rp_joints(m);
+        for (int j = 0; j < nj; j++) {
+            double x, y, z, px, py, pz;
+            int p = rp_joint(m, j, &x, &y, &z);
+            double k = 0.015;
+            rp_debug_line_over(w, x - k, y, z, x + k, y, z, 255, 255, 255);
+            rp_debug_line_over(w, x, y - k, z, x, y + k, z, 255, 255, 255);
+            rp_debug_line_over(w, x, y, z - k, x, y, z + k, 255, 255, 255);
+            if (p >= 0 && rp_joint(m, p, &px, &py, &pz) >= -1) rp_debug_line_over(w, px, py, pz, x, y, z, 60, 230, 255);
+        }
+    }
+    int n = rp_clips(m);
+    if (!n) { if (info) rp_set_str(info, "text[0]", ""); return; }
+    int c = (int)rp_int(st, "state.clip");
+    double speed = rp_has(st, "state.speed") ? rp_num(st, "state.speed") : 1, t = rp_num(m, "animator.t");
+    bool paused = rp_bool(st, "state.paused");
+    if (rp_key_pressed(w, "c", 0)) { c = (c + 1) % n; t = 0; }
+    if (rp_key_pressed(w, "p", 0)) paused = !paused;
+    if (rp_key_pressed(w, ",", 0)) { paused = true; t = fmax(0, t - 1 / 30.0); }
+    if (rp_key_pressed(w, ".", 0)) { paused = true; t += 1 / 30.0; }
+    if (rp_key_pressed(w, "[", 0)) speed = fmax(0.125, speed / 2);
+    if (rp_key_pressed(w, "]", 0)) speed = fmin(4, speed * 2);
+    if (c >= n) c = 0;
+    const char *name = rp_clip(m, c);
+    double len = rp_clip_length(m, name);
+    if (!paused) t += dt * speed;
+    if (len > 0 && t > len) t = fmod(t, len);   // (looped: t stays in the clip, so stepping and the time shown make sense)
+    rp_set_int(st, "state.clip", c); rp_set_num(st, "state.speed", speed); rp_set_bool(st, "state.paused", paused);
+    if (strcmp(rp_str(m, "animator.clip"), name)) rp_set_str(m, "animator.clip", name);
+    rp_set_num(m, "animator.t", t);
+    const char *ps = paused ? "  paused" : "";
+    if (info) rp_set_str(info, "text[0]", f"clip {c + 1} / {n}: {name}  {t:.2f} / {len:.2f} s{ps}  x{speed:g}\nC: next clip, P: pause, , .: a frame, [ ]: speed, B: bones".data());
+}

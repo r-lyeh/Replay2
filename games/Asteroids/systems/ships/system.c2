@@ -1,0 +1,138 @@
+// ships: turn, thrust and drift, wrap around the arena, shoot, and die on a rock. A ship whose player isn't in
+// the game flies itself: the coop AI (aims ahead of the nearest rock, gets out of the way of one coming at it).
+// (Replay's ships, offline: its online parts, prediction and reconciliation, come with the network.)
+#import "replay"
+#import "space"
+
+struct transform { double x, y, r; };
+struct vel { double x, y; };
+struct ship { long long player; double x, y; bool alive; long long round; double time, safe, cool; long long shots; };
+struct shiprules { double turn, thrust, drag, max, r, safe, cool; };
+
+static const char *LEFT[] = { "a", "left", "pad dpleft", "pad left" };
+static const char *RIGHT[] = { "d", "right", "pad dpright", "pad right" };
+static const char *THRUST[] = { "w", "up", "pad dpup", "pad up", "pad rt" };
+static const char *FIRE[] = { "space", "s", "down", "pad a", "pad x", "pad dpdown", "pad down" };
+
+static bool held_any(rp_node *in, const char **keys, int n) {
+    for (int i = 0; in && i < n; i++) if (rp_bool(in, f"held.{keys[i]}".data())) return true;
+    return false;
+}
+
+static double rock_r(rp_node *rules, rp_node *rock) { return rp_num(rules, f"rocks.sizes.{rp_str(rock, \"rock.size\")}.r".data()); }
+
+// the AI: -> turn (-1..1), thrust, fire. A rock about to pass too close (within 1.6 s, its path against ours):
+// fly off its path, sideways (and shoot it if it's dead ahead). Else: turn to where the nearest rock will be when
+// a shot gets there, and fire when lined up.
+static void ai(rp_world *w, transform *x, vel *v, rp_node *rules, shiprules *R, double *turn, bool *thrust, bool *fire) {
+    double aw = rp_num(rules, "arena.w"), ah = rp_num(rules, "arena.h");
+    rp_node *rocks[256], *near = NULL;
+    int n = rp_select(w, "/entities/rocks/*", rocks, 256);
+    double nd = 0, ndx = 0, ndy = 0, tt = 0, tdx = 0, tdy = 0, tvx = 0, tvy = 0;
+    bool threat = false;
+    for (int i = 0; i < n; i++) {
+        rp_node *r = rocks[i];
+        double size = rock_r(rules, r);
+        double dx = space_delta(x->x, rp_num(r, "transform.x"), aw), dy = space_delta(x->y, rp_num(r, "transform.y"), ah);
+        double d = sqrt(dx * dx + dy * dy) - size;
+        if (!near || d < nd) { near = r; nd = d; ndx = dx; ndy = dy; }
+        double rvx = rp_num(r, "vel.x") - v->x, rvy = rp_num(r, "vel.y") - v->y;   // (its speed, as we see it)
+        double vv = rvx * rvx + rvy * rvy;
+        double t = vv > 0 ? fmax(0, -(dx * rvx + dy * rvy) / vv) : 0;               // when it's closest
+        double cx = dx + rvx * t, cy = dy + rvy * t, reach = size + R->r + 22;
+        if (t < 1.6 && cx * cx + cy * cy < reach * reach && (!threat || t < tt)) { threat = true; tt = t; tdx = dx; tdy = dy; tvx = rvx; tvy = rvy; }
+    }
+    *turn = 0; *thrust = false; *fire = false;
+    if (!near) return;
+    if (threat) {
+        double px = -tvy, py = tvx;                        // off its path: square to it, on our side
+        if (px * -tdx + py * -tdy < 0) { px = -px; py = -py; }
+        if (tvx == 0 && tvy == 0) { px = -tdx; py = -tdy; }
+        double diff = space_angle(atan2(px, -py) - x->r);
+        *turn = fmax(-1, fmin(1, diff * 3));
+        *thrust = fabs(diff) < 0.9;
+        *fire = fabs(space_angle(atan2(tdx, -tdy) - x->r)) < 0.2;
+        return;
+    }
+    double t = (nd + 20) / rp_num(rules, "shot.speed");    // where it'll be when a shot gets there
+    double tx = ndx + rp_num(near, "vel.x") * t, ty = ndy + rp_num(near, "vel.y") * t;
+    double diff = space_angle(atan2(tx, -ty) - x->r);     // (forward is (sin r, -cos r))
+    *turn = fmax(-1, fmin(1, diff * 3));
+    *fire = fabs(diff) < 0.18 && nd < 340;
+}
+
+const char *requires(void) { return "ship transform vel"; }
+
+void run(rp_world *w, rp_node *n, double dt) {
+    rp_node *rules = rp_node_at(w, "/data/rules"), *state = rp_node_at(w, "/data/state");
+    ship *sh = rp_get(n, ship);
+    transform *x = rp_get(n, transform);
+    vel *v = rp_get(n, vel);
+    shiprules *R = rp_get_as(rules, "ship", shiprules);
+    rp_node *flame = rp_node_at(w, f"{rp_path(n)}/flame".data());
+    long long round = rp_int(state, "round");
+    if (sh->round != round) {                              // a new round: back to its start, safe for a while
+        x->x = sh->x; x->y = sh->y; x->r = 0; v->x = 0; v->y = 0;
+        sh->alive = true; sh->time = 0; sh->safe = R->safe; sh->cool = 0; sh->round = round;
+        rp_unset(n, "hidden");
+    }
+    if (flame) rp_set_bool(flame, "hidden", true);
+    if (!sh->alive) return;
+
+    double turn;
+    bool thrust, fire;
+    if (rp_player(w, (int)sh->player)) {
+        rp_node *in = rp_node_at(w, f"/data/input/p{sh->player}".data());
+        turn = (held_any(in, RIGHT, countof(RIGHT)) ? 1 : 0) - (held_any(in, LEFT, countof(LEFT)) ? 1 : 0);
+        thrust = held_any(in, THRUST, countof(THRUST));
+        fire = held_any(in, FIRE, countof(FIRE));
+    } else ai(w, x, v, rules, R, &turn, &thrust, &fire);
+
+    double aw = rp_num(rules, "arena.w"), ah = rp_num(rules, "arena.h");
+    x->r = space_angle(x->r + turn * R->turn * dt);
+    double fx = sin(x->r), fy = -cos(x->r);
+    if (thrust) { v->x += fx * R->thrust * dt; v->y += fy * R->thrust * dt; }
+    double k = fmax(0, 1 - R->drag * dt);
+    v->x *= k; v->y *= k;
+    double speed = sqrt(v->x * v->x + v->y * v->y);
+    if (speed > R->max) { v->x = v->x / speed * R->max; v->y = v->y / speed * R->max; }
+    x->x += v->x * dt; x->y += v->y * dt;
+    space_wrap(&x->x, &x->y, aw, ah);
+    if (flame && thrust) {
+        rp_unset(flame, "hidden");
+        rp_set_num(flame, "transform.sy", 0.85 + 0.25 * sin(sh->time * 37));   // (a flicker)
+    }
+
+    sh->time += dt;                                        // (seconds alive: who lives longest wins)
+    sh->safe = fmax(0, sh->safe - dt);
+    rp_set_int(n, "image.color[3]", sh->safe > 0 ? ((long long)floor(sh->time * 8) % 2 == 0 ? 90 : 255) : 255);   // (blinks while safe)
+    sh->cool = fmax(0, sh->cool - dt);
+
+    if (fire && sh->cool <= 0) {                           // a shot, out of the nose, the ship's speed added
+        sh->shots++;
+        sh->cool = R->cool;
+        rp_sound_ex(w, "shoot", 0.35, fmax(-1, fmin(1, x->x / 320)), 1);   // (panned: where it is; a sound, not world state)
+        string box = f"/entities/shots{sh->player}";
+        if (!rp_node_at(w, box.data())) rp_spawn(w, box.data(), "{ layer: 'fx' }");
+        rp_node *s = rp_spawn(w, f"{box}/{sh->shots}".data(), "{ image: { value: '/assets/shot.png', w: 12, h: 12 } }");
+        rp_set_num(s, "transform.x", x->x + fx * 18); rp_set_num(s, "transform.y", x->y + fy * 18);
+        rp_set_num(s, "vel.x", fx * rp_num(rules, "shot.speed") + v->x); rp_set_num(s, "vel.y", fy * rp_num(rules, "shot.speed") + v->y);
+        rp_set_num(s, "shot.life", rp_num(rules, "shot.life"));
+        rp_set_int(s, "shot.by", sh->player);
+        box.free();
+    }
+    if (sh->safe > 0 || rp_bool(state, "over")) return;
+    rp_node *rocks[256];
+    int nr = rp_select(w, "/entities/rocks/*", rocks, 256);
+    for (int i = 0; i < nr; i++) {
+        double dx = space_delta(x->x, rp_num(rocks[i], "transform.x"), aw), dy = space_delta(x->y, rp_num(rocks[i], "transform.y"), ah);
+        double reach = rock_r(rules, rocks[i]) + R->r;
+        if (dx * dx + dy * dy < reach * reach) {           // a rock: gone
+            sh->alive = false;
+            rp_sound(w, "die", 0.9);                       // (assets/die.sfx: a sound, not world state)
+            v->x = 0; v->y = 0;
+            rp_set_bool(n, "hidden", true);
+            return;
+        }
+    }
+}

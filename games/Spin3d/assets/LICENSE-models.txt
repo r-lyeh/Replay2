@@ -1,0 +1,3 @@
+ship.glb, crate.glb, arm.glb, blob.glb - Replay's 3D samples (games/common there), made by its
+games/common/tools/make_models3d.py: CC0 1.0 Universal. You can copy, modify, distribute and use them, even
+commercially, without asking permission. https://creativecommons.org/publicdomain/zero/1.0/

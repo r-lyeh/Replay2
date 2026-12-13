@@ -1,0 +1,9 @@
+{
+  map: "room.tmap",
+  solid: ["walls", "decor"],
+  speed: 90,
+  reach: 30,
+  dialog: "fairy.dialog",
+  cps: 40,
+  friend: 14,
+}

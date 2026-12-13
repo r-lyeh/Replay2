@@ -1,0 +1,8 @@
+{
+  left: ["left", "a", "pad left"],
+  right: ["right", "d", "pad right"],
+  turn: ["up", "x", "w", "pad a"],
+  back: ["z", "pad b"],
+  soft: ["down", "s", "pad down"],
+  drop: ["space", "return", "pad y", "pad start"],
+}

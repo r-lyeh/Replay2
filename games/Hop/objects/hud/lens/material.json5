@@ -1,0 +1,1 @@
+{ shader: "/assets/lens.frag", params: [0.7] }

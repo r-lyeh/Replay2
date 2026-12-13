@@ -1,0 +1,73 @@
+// tutorial: a card a step, beside the part of the editor to use (rp_point_at: the editor draws a yellow ring there
+// and the card beside it, in its own font), and each step's check: what the editor tells (on_editor) or what it sees
+// in the world. Where you are is kept while the editor runs, through Stop and reloads, never on disk (rp_memo): the
+// next run starts from the first card. The steps are data (/data/tutorial), their words assets/strings.loc (rp_tr:
+// English, Spanish, French; L changes the language)
+#import "replay"
+
+int step_of(rp_world *w) { const char *m = rp_memo_get(w, "tutorial"); return *m ? atoi(m) : 1; }
+const char *id_of(rp_world *w, int k) {
+    char f[48];
+    snprintf(f, sizeof f, "tutorial.steps[%d][0]", k - 1);
+    return rp_str(rp_node_at(w, "/data/tutorial"), f);
+}
+void show(rp_world *w, bool stopped) {
+    rp_node *t = rp_node_at(w, "/data/tutorial");
+    int n = rp_count(t, "tutorial.steps"), k = step_of(w);
+    if (k > n) k = n;
+    char f[48], key[64], vars[64], note[2048];
+    snprintf(f, sizeof f, "tutorial.steps[%d][1]", k - 1);
+    const char *point = rp_str(t, f), *id = id_of(w, k);
+    if (stopped && k > 1) { id = "stopped"; point = "play"; }
+    snprintf(vars, sizeof vars, "{ line: %d }", (int)rp_int(rp_node_at(w, "/data/state"), "state.speed_line"));
+    int o = 0;
+    const char *parts[3] = { "title", "1", "2" };
+    for (int i = 0; i < 3; i++) {
+        snprintf(key, sizeof key, "%s.%s", id, parts[i]);
+        const char *s = rp_tr(w, key, vars);
+        if (strcmp(s, key)) o += snprintf(note + o, sizeof note - o, "%s%s", o ? "\n" : "", s);
+    }
+    snprintf(note + o, sizeof note - o, "\n\t%d / %d   %s   %s", k, n, rp_tr(w, "language", ""), rp_tr(w, "keys", ""));
+    rp_point_at(w, point, note);
+}
+bool advance(rp_world *w, const char *id) {       // step id done: the next one
+    int k = step_of(w);
+    if (strcmp(id_of(w, k), id)) return false;
+    char m[16];
+    snprintf(m, sizeof m, "%d", k + 1);
+    rp_memo(w, "tutorial", m);
+    return true;
+}
+
+void on_editor(rp_world *w, const char *what, const char *data) {
+    bool stopped = !strcmp(rp_editor(w, "state"), "stopped");
+    if (!strcmp(what, "stopped") && !strcmp(id_of(w, step_of(w)), "done")) rp_memo(w, "tutorial", "1");   // (finished, then stopped: again)
+    if (!strcmp(what, "playing")) advance(w, "play");
+    else if (!strcmp(what, "select") && !strncmp(data, "/objects/beacon", 15)) advance(w, "pick");
+    else if (!strcmp(what, "seek") && !rp_bool(rp_node_at(w, "/data/state"), "state.lit")) advance(w, "rewind");
+    else if (!strcmp(what, "cursor") && strstr(data, "keeper/system.c2") && atoi(rp_editor(w, "line")) == rp_int(rp_node_at(w, "/data/state"), "state.speed_line")) advance(w, "code");
+    else if (!strcmp(what, "code") && strstr(rp_editor(w, "file"), "keeper")) {   // (the keeper's text as the editor has it)
+        const char *p = strstr(data, "double speed = ");
+        if (p && atof(p + 15) != 120 && atof(p + 15) > 0) advance(w, "speed");
+    }
+    show(w, stopped);
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *b = rp_node_at(w, "/objects/beacon");
+    const char *id = id_of(w, step_of(w));
+    if (!strcmp(id, "play")) advance(w, "play");
+    else if (!strcmp(id, "walk") && fabs(rp_num(rp_node_at(w, "/objects/keeper"), "transform.x") - 120) < 50) advance(w, "walk");
+    else if (!strcmp(id, "pick") && !strncmp(rp_editor(w, "selected"), "/objects/beacon", 15)) advance(w, "pick");
+    else if (!strcmp(id, "bright") && rp_num(b, "beacon.intensity") >= 100) advance(w, "bright");
+    else if (!strcmp(id, "pulse") && rp_num(b, "beacon.pulse_speed") != 50) advance(w, "pulse");
+    else if (!strcmp(id, "run") && rp_num(s, "state.speed") != 120 && rp_num(s, "state.speed") > 0) advance(w, "run");
+    if (rp_key_pressed(w, "l", 0)) {               // L: the next language
+        const char *cur = rp_str(rp_node_at(w, "/config"), "language");
+        rp_set_str(rp_node_at(w, "/config"), "language", !strcmp(cur, "es") ? "fr" : !strcmp(cur, "fr") ? "en" : "es");
+    }
+    int lit = 0;                                    // (past the rewind: the keeper keeps it lit)
+    for (int k = 1; k <= rp_count(rp_node_at(w, "/data/tutorial"), "tutorial.steps"); k++) if (!strcmp(id_of(w, k), "rewind")) lit = k;
+    if (step_of(w) > lit && rp_num(b, "beacon.intensity") <= 0) rp_set_num(b, "beacon.intensity", 100);
+    show(w, false);
+}

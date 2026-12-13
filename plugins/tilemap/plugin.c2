@@ -1,0 +1,451 @@
+// tilemap: the tile map editor (Replay's plugins/tilemap; editor/engine/tilemap.h). A `.tmap` opens in its tab: the tools,
+// the layers and the tileset on the left, the map on the right.
+//
+//   LMB         the tool: Paint (the stamp), Rect (drag: the stamp over it), Fill (the cells like it, touching),
+//               Erase, Pick (the tile under it: the stamp)
+//   RMB         erases;  Alt+LMB: picks
+//   MMB drag    pans; the wheel zooms at the mouse; Fit
+//   B R F E I   the tools; Ctrl+Z / Ctrl+Y undo, redo (the map's own); Ctrl+S saves
+//
+// The tileset: click a tile, or drag over several: a stamp. Auto-tiles (the map's `auto` kinds: water's shores,
+// stone walls, lava, grass in tiles.png): paint any of a kind and the cells about the edit take the tile that fits
+// (untick Auto-tiles to paint exactly what's picked). Layers: a tick shows one; the one edited is lit, the ones
+// above it faded. A map whose tileset "tiles.png" isn't there gets this plugin's (CC0) copied beside it.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+enum { T_PAINT, T_RECT, T_FILL, T_ERASE, T_PICK, NUNDO = 48 };
+
+typedef struct tdoc {
+    tmap m;                               // (its cells are the engine's: tmap_* only, never free / realloc)
+    char path[1024];
+    unsigned long long tex;               // the tileset, ui2d's (ed_image_load)
+    int tw, th, cols, rows;
+    double tex_time, checked;
+    int tool, layer;
+    bool autotiles, dirty;
+    tmap_stamp stamp;
+    // the view
+    float zoom, cx, cy;                   // screen points a map pixel; the map point at the middle
+    bool fitted;
+    ui2d_rect mr;                         // the map's view, last frame
+    int hx, hy;                           // the cell under the mouse (-1: none)
+    bool painting, rect_on;
+    int rx0, ry0, lastx, lasty;           // a rect's first cell; a stroke's last cell
+    // the tileset palette
+    ui2d_rect pr;
+    float pk;                             // its scale
+    int sel_a, sel_b;                     // the tiles picked (a block of the sheet)
+    bool selecting;
+    // undo: copies of the map
+    tmap undo[NUNDO], redo[NUNDO];
+    int nundo, nredo;
+    char rename[64], w_text[16], h_text[16];
+    int renaming;
+} tdoc;
+
+const char *files(void) { return "tmap"; }
+const char *title(void) { return "Tilemap editor"; }      // (its name in menus, as Replay's P.title)
+const char *category(void) { return "Levels"; }   // (the Plugins menu: Levels >)
+
+static void texture(tdoc *d) {   // the tileset (again when its file changes)
+    char file[1400];
+    tmap_tileset_file(&d->m, d->path, file, sizeof file);
+    double t = ed_file_time(file);
+    if (d->tex && t == d->tex_time) return;
+    if (!t && !strcmp(d->m.tileset, "tiles.png")) {   // (missing: the plugin's own, beside the map)
+        char from[1200];
+        snprintf(from, sizeof from, "%s/templates/tiles.png", ed_plugin_dir());
+        if (ed_copy_file(from, file)) { ed_log("tiles.png (this plugin's, CC0) copied beside the map"); t = ed_file_time(file); }
+    }
+    if (d->tex) ed_image_free(d->tex);
+    d->tex = ed_image_load(file, &d->tw, &d->th);
+    d->tex_time = t;
+    d->cols = d->tex && d->m.tile > 0 ? d->tw / d->m.tile : 1;
+    d->rows = d->tex && d->m.tile > 0 ? d->th / d->m.tile : 1;
+    if (d->cols < 1) d->cols = 1;
+    if (!d->tex) ed_log("the tileset can't be read (the map's tileset: beside it, or /assets/...)");
+}
+
+void *open(const char *path) {
+    tdoc *d = calloc(1, sizeof *d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    char err[256];
+    if (!tmap_load(&d->m, path, err, sizeof err)) ed_log(err);
+    d->autotiles = d->m.nautos > 0;
+    d->fitted = true;
+    d->hx = d->hy = -1;
+    d->stamp.w = d->stamp.h = 1;
+    d->stamp.cells[0] = 0;
+    d->renaming = -1;
+    snprintf(d->w_text, sizeof d->w_text, "%d", d->m.w);
+    snprintf(d->h_text, sizeof d->h_text, "%d", d->m.h);
+    return d;
+}
+
+bool save(void *p, const char *path) {
+    tdoc *d = p;
+    if (!tmap_save(&d->m, path)) return false;
+    d->dirty = false;
+    return true;
+}
+
+void close(void *p) {
+    tdoc *d = p;
+    if (d->tex) ed_image_free(d->tex);
+    for (int i = 0; i < d->nundo; i++) tmap_free(&d->undo[i]);
+    for (int i = 0; i < d->nredo; i++) tmap_free(&d->redo[i]);
+    tmap_free(&d->m);
+    free(d);
+}
+
+// ---- undo: the map before an edit, copied --------------------------------------------------------------------
+
+static void remember(tdoc *d) {
+    if (d->nundo == NUNDO) { tmap_free(&d->undo[0]); memmove(&d->undo[0], &d->undo[1], sizeof d->undo[0] * (NUNDO - 1)); d->nundo--; memset(&d->undo[NUNDO - 1], 0, sizeof d->undo[0]); }
+    memset(&d->undo[d->nundo], 0, sizeof d->undo[0]);
+    tmap_copy(&d->undo[d->nundo++], &d->m);
+    for (int i = 0; i < d->nredo; i++) tmap_free(&d->redo[i]);
+    d->nredo = 0;
+}
+static void swap_back(tdoc *d, tmap *from, int *nfrom, tmap *to, int *nto) {   // undo or redo: the map now kept on the other side
+    if (!*nfrom) return;
+    if (*nto == NUNDO) { tmap_free(&to[0]); memmove(&to[0], &to[1], sizeof to[0] * (NUNDO - 1)); (*nto)--; }
+    memset(&to[*nto], 0, sizeof to[0]);
+    tmap_copy(&to[(*nto)++], &d->m);
+    tmap_copy(&d->m, &from[*nfrom - 1]);
+    tmap_free(&from[--*nfrom]);
+    memset(&from[*nfrom], 0, sizeof from[0]);
+    if (d->layer >= d->m.nlayers) d->layer = d->m.nlayers - 1;
+    snprintf(d->w_text, sizeof d->w_text, "%d", d->m.w);
+    snprintf(d->h_text, sizeof d->h_text, "%d", d->m.h);
+    d->dirty = true;
+}
+
+static void edited(tdoc *d, int x0, int y0, int x1, int y1) {   // (auto-tiles about it fixed)
+    if (d->autotiles && d->m.nautos) tmap_autotile(&d->m, d->layer, (x0 < x1 ? x0 : x1) - 1, (y0 < y1 ? y0 : y1) - 1, (x0 > x1 ? x0 : x1) + 1, (y0 > y1 ? y0 : y1) + 1);
+    d->dirty = true;
+}
+
+// ---- the map ----------------------------------------------------------------------------------------------------
+
+static float fit_of(tdoc *d) {
+    float t = d->m.tile;
+    if (d->mr.w <= 0) return 1;
+    float k = (d->mr.w - 16) / (d->m.w * t), k2 = (d->mr.h - 16) / (d->m.h * t);
+    return k < k2 ? k : k2;
+}
+static void view_of(tdoc *d, float *x0, float *y0) {
+    if (d->fitted) { d->zoom = fit_of(d); d->cx = d->m.w * d->m.tile / 2.0f; d->cy = d->m.h * d->m.tile / 2.0f; }
+    *x0 = d->mr.x + d->mr.w / 2 - d->cx * d->zoom;
+    *y0 = d->mr.y + d->mr.h / 2 - d->cy * d->zoom;
+}
+
+static void tile_at(ui2d_ctx *u, tdoc *d, int t, ui2d_rect r, unsigned char alpha) {   // a tile of the tileset in r
+    if (t < 0 || !d->tex) return;
+    float uu = (float)(t % d->cols) * d->m.tile / d->tw, v = (float)(t / d->cols) * d->m.tile / d->th;
+    ui2d_image(u, d->tex, r, (ui2d_rect){ uu, v, (float)d->m.tile / d->tw, (float)d->m.tile / d->th }, (ui2d_color){ 255, 255, 255, alpha });
+}
+
+// its tab, on our widgets (editor/ux): the tools, the layers, the tileset | the map, its status under it (narrow: the
+// map on top, the rest under it)
+static void paint_map(ux *x, ui2d_rect r, tdoc *d) {
+    ui2d_ctx *u = ux_ui2d(x);
+    d->mr = r;
+    ui2d_rect_fill(u, r, ux_get_theme(x)->radius, (ui2d_color){ 20, 21, 26, 255 });
+    float x0, y0;
+    view_of(d, &x0, &y0);
+    float s = d->m.tile * d->zoom;
+    ui2d_push_clip(u, r);
+    ui2d_rect_fill(u, (ui2d_rect){ x0, y0, d->m.w * s, d->m.h * s }, 0, (ui2d_color){ 34, 36, 44, 255 });
+    int ax = (int)((r.x - x0) / s), ay = (int)((r.y - y0) / s), bx = (int)((r.x + r.w - x0) / s) + 1, by = (int)((r.y + r.h - y0) / s) + 1;   // (the cells in view)
+    if (ax < 0) ax = 0; if (ay < 0) ay = 0; if (bx > d->m.w) bx = d->m.w; if (by > d->m.h) by = d->m.h;
+    int order[16];
+    tmap_order(&d->m, order);
+    int at = 0;
+    for (int k = 0; k < d->m.nlayers; k++) if (order[k] == d->layer) at = k;
+    for (int k = 0; k < d->m.nlayers; k++) {
+        tmap_layer *L = &d->m.layers[order[k]];
+        if (!L->visible) continue;
+        unsigned char a = k > at ? 80 : 255;   // (above the edited one: faded)
+        for (int y = ay; y < by; y++)
+            for (int xx = ax; xx < bx; xx++) {
+                int t = L->cells[y * d->m.w + xx];
+                if (t >= 0) tile_at(u, d, t, (ui2d_rect){ x0 + xx * s, y0 + y * s, s + 0.5f, s + 0.5f }, a);
+            }
+    }
+    if (s >= 10) {                        // the grid, when the cells are big enough
+        ui2d_color g = { 255, 255, 255, 18 };
+        for (int xx = ax; xx <= bx; xx++) ui2d_rect_fill(u, (ui2d_rect){ x0 + xx * s, y0 + ay * s, 1, (by - ay) * s }, 0, g);
+        for (int y = ay; y <= by; y++) ui2d_rect_fill(u, (ui2d_rect){ x0 + ax * s, y0 + y * s, (bx - ax) * s, 1 }, 0, g);
+    }
+    ui2d_rect_stroke(u, (ui2d_rect){ x0 - 1, y0 - 1, d->m.w * s + 2, d->m.h * s + 2 }, 0, 1, (ui2d_color){ 255, 255, 255, 40 });
+    if (d->hx >= 0) {                     // what the tool would do
+        ui2d_color hl = { 255, 210, 64, 220 };
+        if (d->rect_on) {
+            int a0 = d->rx0 < d->hx ? d->rx0 : d->hx, b0 = d->ry0 < d->hy ? d->ry0 : d->hy;
+            int a1 = d->rx0 > d->hx ? d->rx0 : d->hx, b1 = d->ry0 > d->hy ? d->ry0 : d->hy;
+            if (d->tool != T_ERASE)
+                for (int y = b0; y <= b1; y++)
+                    for (int xx = a0; xx <= a1; xx++)
+                        tile_at(u, d, d->stamp.cells[((y - b0) % d->stamp.h) * d->stamp.w + (xx - a0) % d->stamp.w], (ui2d_rect){ x0 + xx * s, y0 + y * s, s, s }, 140);
+            ui2d_rect_stroke(u, (ui2d_rect){ x0 + a0 * s, y0 + b0 * s, (a1 - a0 + 1) * s, (b1 - b0 + 1) * s }, 0, 2, hl);
+        } else if (d->tool == T_PAINT) {
+            for (int j = 0; j < d->stamp.h; j++)
+                for (int i = 0; i < d->stamp.w; i++)
+                    tile_at(u, d, d->stamp.cells[j * d->stamp.w + i], (ui2d_rect){ x0 + (d->hx + i) * s, y0 + (d->hy + j) * s, s, s }, 140);
+            ui2d_rect_stroke(u, (ui2d_rect){ x0 + d->hx * s, y0 + d->hy * s, d->stamp.w * s, d->stamp.h * s }, 0, 2, hl);
+        } else ui2d_rect_stroke(u, (ui2d_rect){ x0 + d->hx * s, y0 + d->hy * s, s, s }, 0, 2, d->tool == T_ERASE ? (ui2d_color){ 255, 90, 90, 220 } : hl);
+    }
+    ui2d_pop_clip(u);
+}
+
+static void use_map(ux *x, tdoc *d, ui2d_rect r) {
+    d->mr = r;
+    ux_canvas_io io = ux_canvas(x, r, "map");
+    float mx = r.x + io.mouse.x, my = r.y + io.mouse.y;
+    float x0, y0;
+    view_of(d, &x0, &y0);
+    float s = d->m.tile * d->zoom;
+    int cx = (int)floorf((mx - x0) / s), cy = (int)floorf((my - y0) / s);
+    bool in = io.hovered && cx >= 0 && cy >= 0 && cx < d->m.w && cy < d->m.h;
+    d->hx = in || d->rect_on ? (cx < 0 ? 0 : cx >= d->m.w ? d->m.w - 1 : cx) : -1;
+    d->hy = in || d->rect_on ? (cy < 0 ? 0 : cy >= d->m.h ? d->m.h - 1 : cy) : -1;
+    if (io.wheel != 0) {                  // zoom at the mouse
+        float k = io.wheel > 0 ? 1.2f : 1 / 1.2f, z = d->zoom * k, fit = fit_of(d);
+        float lo = (fit < 1 ? fit : 1) / 4;
+        if (z < lo) z = lo;
+        if (z > 16) z = 16;
+        float mxc = d->mr.x + d->mr.w / 2, myc = d->mr.y + d->mr.h / 2;
+        float px = d->cx + (mx - mxc) / d->zoom, py = d->cy + (my - myc) / d->zoom;
+        d->zoom = z; d->cx = px - (mx - mxc) / z; d->cy = py - (my - myc) / z; d->fitted = false;
+    }
+    if (io.down && io.button == 2) {      // the middle button: pans
+        d->fitted = false;
+        d->cx -= io.delta.x / d->zoom; d->cy -= io.delta.y / d->zoom;
+        return;
+    }
+    bool alt = (ux_mods(x) & 4) != 0, rmb = io.button == 1;
+    int tool = rmb ? T_ERASE : alt ? T_PICK : d->tool;
+    if (!d->painting && !d->rect_on && in && io.pressed && io.button != 2) {   // a stroke begins
+        if (tool == T_PICK) {
+            int t = tmap_get(&d->m, d->layer, cx, cy);
+            if (t >= 0) { d->stamp.w = d->stamp.h = 1; d->stamp.cells[0] = t; d->sel_a = d->sel_b = t; if (!alt) d->tool = T_PAINT; }
+            return;
+        }
+        remember(d);
+        if (tool == T_FILL) {
+            int n = tmap_fill(&d->m, d->layer, cx, cy, d->stamp.cells[0]);
+            if (n) edited(d, 0, 0, d->m.w - 1, d->m.h - 1);
+            return;
+        }
+        if (tool == T_RECT) { d->rect_on = true; d->rx0 = cx; d->ry0 = cy; return; }
+        d->painting = true;
+        d->lastx = cx; d->lasty = cy;
+        if (tool == T_ERASE ? tmap_set(&d->m, d->layer, cx, cy, TMAP_NONE) : tmap_paint(&d->m, d->layer, cx, cy, &d->stamp)) edited(d, cx, cy, cx + d->stamp.w - 1, cy + d->stamp.h - 1);
+        return;
+    }
+    if (d->painting) {                    // the stroke goes on: every cell from the last to this one
+        if (!io.down) { d->painting = false; return; }
+        if (d->hx < 0) return;
+        int xx = d->lastx, y = d->lasty, tx = d->hx, ty = d->hy;
+        int sx = tx > xx ? 1 : -1, sy = ty > y ? 1 : -1, dx = tx > xx ? tx - xx : xx - tx, dy = ty > y ? ty - y : y - ty, e = dx - dy;
+        for (int guard = 0; guard < 2048; guard++) {
+            if (xx != d->lastx || y != d->lasty) {
+                bool ch = tool == T_ERASE ? tmap_set(&d->m, d->layer, xx, y, TMAP_NONE) : tmap_paint(&d->m, d->layer, xx, y, &d->stamp);
+                if (ch) edited(d, xx, y, xx + d->stamp.w - 1, y + d->stamp.h - 1);
+            }
+            if (xx == tx && y == ty) break;
+            int e2 = 2 * e;
+            if (e2 > -dy) { e -= dy; xx += sx; }
+            if (e2 < dx) { e += dx; y += sy; }
+        }
+        d->lastx = tx; d->lasty = ty;
+    }
+    if (d->rect_on && !io.down) {         // a rect let go: the stamp over it
+        d->rect_on = false;
+        if (tmap_rect(&d->m, d->layer, d->rx0, d->ry0, d->hx, d->hy, d->tool == T_ERASE ? NULL : &d->stamp)) edited(d, d->rx0, d->ry0, d->hx, d->hy);
+    }
+}
+
+// ---- the tileset ---------------------------------------------------------------------------------------------------
+
+static void palette(ux *x, tdoc *d, ui2d_rect area) {   // the tileset, as wide as area (scrolled): a click or a drag picks the stamp
+    const ux_theme *th = ux_get_theme(x);
+    ux_column_begin(x, area);
+    ux_scroll_begin(x, "tiles", area);
+    if (!d->tex || d->tw <= 0) ux_text(x, "No tileset", UX_REGULAR, th->text_sm, UX_TEXT3);
+    else {
+        d->pk = (area.w - 8) / d->tw;
+        float h = d->th * d->pk;
+        ui2d_rect r = ux_row(x, h);
+        r.w = d->tw * d->pk;
+        d->pr = r;
+        ui2d_ctx *u = ux_ui2d(x);
+        ui2d_rect_fill(u, r, 0, (ui2d_color){ 20, 21, 26, 255 });
+        ui2d_image(u, d->tex, r, (ui2d_rect){ 0, 0, 1, 1 }, (ui2d_color){ 255, 255, 255, 255 });
+        float s = d->m.tile * d->pk;
+        ux_canvas_io io = ux_canvas(x, r, "palette");
+        int c = (int)(io.mouse.x / s), rw = (int)(io.mouse.y / s);
+        if (c < 0) c = 0; if (c >= d->cols) c = d->cols - 1; if (rw < 0) rw = 0; if (rw >= d->rows) rw = d->rows - 1;
+        int t = rw * d->cols + c;
+        if (io.down && io.button == 0) {
+            if (!d->selecting) { d->selecting = true; d->sel_a = t; }
+            d->sel_b = t;
+        } else if (d->selecting) {
+            d->selecting = false;
+            tmap_stamp_of(&d->stamp, d->sel_a, d->sel_b, d->cols);
+            if (d->tool == T_ERASE || d->tool == T_PICK) d->tool = T_PAINT;
+        }
+        int a = d->sel_a, b = d->sel_b;
+        int x0 = a % d->cols < b % d->cols ? a % d->cols : b % d->cols, y0 = a / d->cols < b / d->cols ? a / d->cols : b / d->cols;
+        int x1 = a % d->cols > b % d->cols ? a % d->cols : b % d->cols, y1 = a / d->cols > b / d->cols ? a / d->cols : b / d->cols;
+        ui2d_rect_stroke(u, (ui2d_rect){ r.x + x0 * s, r.y + y0 * s, (x1 - x0 + 1) * s, (y1 - y0 + 1) * s }, 0, 2, (ui2d_color){ 255, 210, 64, 255 });
+    }
+    ux_scroll_end(x);
+    ux_column_end(x);
+}
+
+// ---- the tab -----------------------------------------------------------------------------------------------------
+
+static void tools(ux *x, tdoc *d) {
+    static const char *const names[] = { "Paint (B)", "Rect (R)", "Fill (F)", "Erase (E)", "Pick (I, Alt)" };
+    static const char *const icons[] = { UX_ICON_PENCIL, UX_ICON_SQUARE, UX_ICON_PALETTE, UX_ICON_CIRCLE_X, UX_ICON_TARGET };
+    ui2d_rect row = ux_row(x, 0);
+    for (int i = 0; i < 5; i++) {
+        ux_push_idi(x, i);
+        ui2d_rect b = ux_cut(&row, 0, ux_get_theme(x)->row + 4, 2);
+        if (ux_button_in(x, b, "tool", icons[i], NULL, d->tool == i ? UX_TEXT : UX_TEXT2, d->tool == i, true)) d->tool = i;
+        ux_tip(x, b, "tip", names[i]);
+        ux_pop_id(x);
+    }
+}
+
+static void layers(ux *x, tdoc *d) {
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_rect row = ux_row(x, 0);
+    ui2d_rect del = ux_cut(&row, 1, th->row, 2), add = ux_cut(&row, 1, th->row, 2);
+    ux_text_in(x, row, "Layers", UX_MEDIUM, th->text_sm, th->c[UX_TEXT2], -1);
+    if (ux_button_in(x, add, "addlayer", UX_ICON_PLUS, NULL, UX_TEXT2, false, d->m.nlayers < TMAP_LAYERS)) {
+        remember(d);
+        char name[32];
+        snprintf(name, sizeof name, "layer %d", d->m.nlayers + 1);
+        int k = tmap_add_layer(&d->m, name);
+        if (k >= 0) d->layer = k;
+        d->dirty = true;
+    }
+    ux_tip(x, add, "add_tip", "A layer more");
+    if (ux_button_in(x, del, "dellayer", UX_ICON_TRASH_2, NULL, UX_DANGER, false, d->m.nlayers > 1)) {
+        remember(d);
+        tmap_remove_layer(&d->m, d->layer);
+        if (d->layer >= d->m.nlayers) d->layer = d->m.nlayers - 1;
+        d->dirty = true;
+    }
+    ux_tip(x, del, "del_tip", "This layer gone");
+    for (int i = 0; i < d->m.nlayers; i++) {
+        ux_push_idi(x, i);
+        ui2d_rect r = ux_row(x, 0);
+        bool vis = d->m.layers[i].visible;
+        if (ux_check(x, ux_cut(&r, 0, th->row - 4, 4), "vis", "", &vis)) { d->m.layers[i].visible = vis; d->dirty = true; }
+        unsigned long long eid = ux_id(x, "name");
+        if (d->renaming == i) {           // (clicked again: renamed in place, Enter)
+            if (!ux_editing(x, eid)) ux_edit_begin(x, eid, d->m.layers[i].name);
+            int e = ux_edit_inline(x, eid, r, d->rename, sizeof d->rename);
+            if (e > 0 && d->rename[0]) { strncpy(d->m.layers[i].name, d->rename, 63); d->dirty = true; }
+            if (e) d->renaming = -1;
+        } else {
+            bool sel = i == d->layer;
+            bool hover = false;
+            if (sel) ui2d_rect_fill(ux_ui2d(x), r, th->radius, th->c[UX_ACCENT_SUBTLE]);
+            if (ux_click(x, r, "layer", &hover)) {
+                if (sel) { d->renaming = i; strncpy(d->rename, d->m.layers[i].name, sizeof d->rename - 1); }
+                d->layer = i;
+            }
+            if (hover && !sel) ui2d_rect_fill(ux_ui2d(x), r, th->radius, th->c[UX_HOVER]);
+            ux_text_in(x, (ui2d_rect){ r.x + 8, r.y, r.w - 10, r.h }, d->m.layers[i].name, sel ? UX_MEDIUM : UX_REGULAR, th->text, th->c[sel ? UX_TEXT : UX_TEXT2], -1);
+        }
+        ux_pop_id(x);
+    }
+}
+
+static void side(ux *x, tdoc *d, ui2d_rect area, bool narrow) {   // the tools, the layers, the tileset
+    if (narrow) {
+        ui2d_rect left = ux_cut(&area, 0, 180, 8);
+        ux_column_begin(x, left);
+        ux_scroll_begin(x, "layers", left);
+        tools(x, d);
+        if (d->m.nautos) ux_check(x, ux_row(x, 0), "auto", "Auto-tiles", &d->autotiles);
+        layers(x, d);
+        ux_scroll_end(x);
+        ux_column_end(x);
+        palette(x, d, area);
+        return;
+    }
+    ux_column_begin(x, area);
+    tools(x, d);
+    layers(x, d);
+    if (d->m.nautos) ux_check(x, ux_row(x, 0), "auto", "Auto-tiles", &d->autotiles);
+    ui2d_rect rest = ux_area(x);
+    ux_column_end(x);
+    palette(x, d, rest);
+}
+
+static void status(ux *x, tdoc *d, ui2d_rect r) {   // the cell under the mouse; the size
+    const ux_theme *th = ux_get_theme(x);
+    char info[160];
+    int t = d->hx >= 0 ? tmap_get(&d->m, d->layer, d->hx, d->hy) : TMAP_OUT;
+    const tmap_auto *a = t >= 0 ? tmap_auto_of(&d->m, t) : NULL;
+    if (d->hx >= 0 && t < 0) snprintf(info, sizeof info, "%d, %d: none", d->hx, d->hy);
+    else if (d->hx >= 0) snprintf(info, sizeof info, "%d, %d: tile %d%s%s%s", d->hx, d->hy, t, a ? " (" : "", a ? a->key : "", a ? ")" : "");
+    else snprintf(info, sizeof info, "%d x %d cells of %d px", d->m.w, d->m.h, d->m.tile);
+    if (ux_button_in(x, ux_cut(&r, 1, ux_button_w(x, NULL, "Fit"), 4), "fit", NULL, "Fit", UX_TEXT, false, true)) d->fitted = true;
+    int nw = atoi(d->w_text), nh = atoi(d->h_text);
+    if (ux_button_in(x, ux_cut(&r, 1, ux_button_w(x, NULL, "Resize"), 6), "resize", NULL, "Resize", UX_TEXT, false,
+                     nw >= 1 && nh >= 1 && nw <= TMAP_MAX && nh <= TMAP_MAX && (nw != d->m.w || nh != d->m.h))) {
+        remember(d);
+        tmap_resize(&d->m, nw, nh);
+        d->fitted = true;
+        d->dirty = true;
+    }
+    ux_input(x, "h", ux_cut(&r, 1, 48, 4), d->h_text, sizeof d->h_text, "h");
+    ux_text_in(x, ux_cut(&r, 1, 10, 4), "x", UX_REGULAR, th->text_sm, th->c[UX_TEXT3], 0);
+    ux_input(x, "w", ux_cut(&r, 1, 48, 4), d->w_text, sizeof d->w_text, "w");
+    ux_text_in(x, r, info, UX_MONO, th->text_sm, th->c[UX_TEXT3], -1);
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    tdoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    texture(d);
+    if (!ux_wants_keyboard(x) && d->renaming < 0) {   // keys (the editor gives the Asset panel's Ctrl+Z / Y to us)
+        if (ux_key(x, 'z', true)) swap_back(d, d->undo, &d->nundo, d->redo, &d->nredo);
+        else if (ux_key(x, 'y', true)) swap_back(d, d->redo, &d->nredo, d->undo, &d->nundo);
+        else {
+            if (ux_key(x, 'b', false)) d->tool = T_PAINT;
+            if (ux_key(x, 'r', false)) d->tool = T_RECT;
+            if (ux_key(x, 'f', false)) d->tool = T_FILL;
+            if (ux_key(x, 'e', false)) d->tool = T_ERASE;
+            if (ux_key(x, 'i', false)) d->tool = T_PICK;
+        }
+    }
+    bool narrow = area.w < 620;
+    ui2d_rect sideb = narrow ? ux_cut(&area, 3, 230, 8) : ux_cut(&area, 0, 210, 8);
+    ui2d_rect st = ux_cut(&area, 3, th->row, 4);
+    use_map(x, d, area);
+    paint_map(x, area, d);
+    status(x, d, st);
+    side(x, d, sideb, narrow);
+    return d->dirty;
+}
+
+void doc_menu_ux(ux *x, void *p) {       // its items in the Plugins menu, its map in view (Replay's)
+    tdoc *d = p;
+    static const char *const tools[] = { "Paint", "Rect", "Fill", "Erase", "Pick" };
+    static const char *const keys[] = { "B", "R", "F", "E", "I" };
+    for (int t = 0; t < 5; t++) if (ux_menu_check(x, tools[t], NULL, keys[t], d->tool == t, true)) d->tool = t;
+    ux_menu_separator(x);
+    if (ux_menu_item_ex(x, "Undo", UX_ICON_UNDO_2, "Ctrl Z", d->nundo > 0, false)) swap_back(d, d->undo, &d->nundo, d->redo, &d->nredo);
+    if (ux_menu_item_ex(x, "Redo", UX_ICON_REDO_2, "Ctrl Y", d->nredo > 0, false)) swap_back(d, d->redo, &d->nredo, d->undo, &d->nundo);
+}

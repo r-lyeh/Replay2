@@ -1,0 +1,135 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Material
+{
+    float4 m_time;
+    float4 m_params[2];
+    float4 m_size;
+};
+
+struct Light
+{
+    float4 l_sun_dir;
+    float4 l_sun_color;
+    float4 l_ambient;
+    float4 l_shadow;
+};
+
+struct main0_out
+{
+    float4 frag_out [[color(0)]];
+};
+
+struct main0_in
+{
+    float3 v_normal [[user(locn0)]];
+    float2 v_uv [[user(locn1)]];
+    float4 v_light [[user(locn2)]];
+    float4 v_color [[user(locn3)]];
+    float v_unlit [[user(locn4), flat]];
+};
+
+static inline __attribute__((always_inline))
+float param(thread const int& i, constant Material& v_38)
+{
+    return v_38.m_params[i / 4][i % 4];
+}
+
+static inline __attribute__((always_inline))
+float shadowed(constant Light& v_52, thread float4& v_light, texture2d<float> u_shadow, sampler u_shadowSmplr)
+{
+    if (v_52.l_shadow.x < 0.5)
+    {
+        return 1.0;
+    }
+    float3 p = v_light.xyz / float3(v_light.w);
+    float2 uv = float2((p.x * 0.5) + 0.5, 0.5 - (p.y * 0.5));
+    bool _90 = uv.x <= 0.0;
+    bool _97;
+    if (!_90)
+    {
+        _97 = uv.x >= 1.0;
+    }
+    else
+    {
+        _97 = _90;
+    }
+    bool _104;
+    if (!_97)
+    {
+        _104 = uv.y <= 0.0;
+    }
+    else
+    {
+        _104 = _97;
+    }
+    bool _111;
+    if (!_104)
+    {
+        _111 = uv.y >= 1.0;
+    }
+    else
+    {
+        _111 = _104;
+    }
+    bool _118;
+    if (!_111)
+    {
+        _118 = p.z >= 1.0;
+    }
+    else
+    {
+        _118 = _111;
+    }
+    if (_118)
+    {
+        return 1.0;
+    }
+    float sum = 0.0;
+    for (int y = -1; y <= 1; y++)
+    {
+        for (int x = -1; x <= 1; x++)
+        {
+            sum += (((p.z - v_52.l_shadow.z) > u_shadow.sample(u_shadowSmplr, (uv + (float2(float(x), float(y)) * v_52.l_shadow.y))).x) ? 0.0 : 1.0);
+        }
+    }
+    return sum / 9.0;
+}
+
+static inline __attribute__((always_inline))
+float4 lit(thread const float4& c, thread const float3& n, constant Light& v_52, thread float4& v_light, texture2d<float> u_shadow, sampler u_shadowSmplr, thread float& v_unlit)
+{
+    if (v_unlit > 0.5)
+    {
+        return c;
+    }
+    float d = fast::max(dot(n, -v_52.l_sun_dir.xyz), 0.0);
+    return float4(c.xyz * (v_52.l_ambient.xyz + ((v_52.l_sun_color.xyz * d) * shadowed(v_52, v_light, u_shadow, u_shadowSmplr))), c.w);
+}
+
+static inline __attribute__((always_inline))
+float4 material(thread const float2& uv, thread const float4& color, thread const float3& normal, constant Material& v_38, constant Light& v_52, thread float4& v_light, texture2d<float> u_shadow, sampler u_shadowSmplr, thread float& v_unlit)
+{
+    int param_1 = 0;
+    float s = step(0.5, fract(uv.x * param(param_1, v_38)));
+    float4 param_2 = float4(mix(color.xyz, float3(1.0), float3(s * 0.800000011920928955078125)), color.w);
+    float3 param_3 = normal;
+    return lit(param_2, param_3, v_52, v_light, u_shadow, u_shadowSmplr, v_unlit);
+}
+
+fragment main0_out main0(main0_in in [[stage_in]], constant Light& v_52 [[buffer(0)]], constant Material& v_38 [[buffer(1)]], texture2d<float> u_shadow [[texture(1)]], sampler u_shadowSmplr [[sampler(1)]])
+{
+    main0_out out = {};
+    float2 param_1 = in.v_uv;
+    float4 param_2 = in.v_color;
+    float3 param_3 = fast::normalize(in.v_normal);
+    float4 c = material(param_1, param_2, param_3, v_38, v_52, in.v_light, u_shadow, u_shadowSmplr, in.v_unlit);
+    out.frag_out = float4(c.xyz * c.w, c.w);
+    return out;
+}
+

@@ -1,0 +1,2 @@
+// a lens: the world around the player, twice as big (systems/hud keeps x, y on the player)
+{ w: 112, h: 64, zoom: 2, x: 0, y: 0, clear: [92, 148, 252, 255] }

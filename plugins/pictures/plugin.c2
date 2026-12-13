@@ -1,0 +1,170 @@
+// pictures: the texture viewer (Replay's texviewer): a picture opened from the Assets panel, to look at.
+// The wheel zooms at the mouse (from a quarter of fitting to 64x); drag (left or middle button) pans, any size;
+// double-click: 1:1 there, again: fit. Fit, 1:1, a checkerboard behind transparent ones, a pixel grid from 8x;
+// its size, and the pixel under the mouse. It shows the file again when it changes (saved in another program).
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct picture {
+    unsigned long long tex;               // its picture, ui2d's (ed_image_load: freed with it)
+    int w, h;
+    bool checker, grid, fitted, dragging;
+    float zoom, cx, cy;                   // screen points a pixel; the picture's point at the middle of the view
+    double mtime;
+    int mouse_px, mouse_py;               // the pixel under the mouse (-1: none)
+    ui2d_rect r;                          // the view, last frame
+    char path[1024];
+} picture;
+
+const char *files(void) { return "png jpg jpeg bmp tga"; }
+const char *title(void) { return "Picture viewer"; }      // (its name in menus, as Replay's P.title)
+const char *category(void) { return "Graphics"; }   // (the Plugins menu: Graphics >)
+
+static bool load(picture *d) {
+    if (d->tex) ed_image_free(d->tex);
+    d->tex = ed_image_load(d->path, &d->w, &d->h);
+    d->mtime = ed_file_time(d->path);
+    return d->tex != 0;
+}
+
+void *open(const char *path) {
+    picture *d = calloc(1, sizeof *d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    d->checker = d->grid = d->fitted = true;
+    d->mtime = -1;                        // (loaded in its first tab)
+    d->mouse_px = d->mouse_py = -1;
+    return d;
+}
+
+void close(void *p) {
+    picture *d = p;
+    if (d->tex) ed_image_free(d->tex);
+    free(d);
+}
+
+static float fit_of(picture *d) {
+    if (d->w <= 0 || d->h <= 0 || d->r.w <= 0) return 1;
+    float k = (d->r.w - 16) / d->w, k2 = (d->r.h - 16) / d->h;
+    return k < k2 ? k : k2;
+}
+
+static void zoom_at(picture *d, float nz, float ax, float ay) {   // the point under (ax, ay) stays there
+    float fit = fit_of(d), lo = (fit < 1 ? fit : 1) / 4, hi = 64;
+    if (nz < lo) nz = lo;
+    if (nz > hi) nz = hi;
+    float mx = d->r.x + d->r.w / 2, my = d->r.y + d->r.h / 2;
+    float px = d->cx + (ax - mx) / d->zoom, py = d->cy + (ay - my) / d->zoom;
+    d->zoom = nz;
+    d->cx = px - (ax - mx) / nz;
+    d->cy = py - (ay - my) / nz;
+    d->fitted = false;
+}
+
+static void paint(ux *x, picture *d) {
+    ui2d_ctx *u = ux_ui2d(x);
+    ui2d_rect r = d->r;
+    ui2d_rect_fill(u, r, 0, (ui2d_color){ 24, 25, 30, 255 });
+    if (!d->tex) return;
+    if (d->fitted) { d->zoom = fit_of(d); d->cx = d->w / 2.0f; d->cy = d->h / 2.0f; }
+    float z = d->zoom, x0 = r.x + r.w / 2 - d->cx * z, y0 = r.y + r.h / 2 - d->cy * z, w = d->w * z, h = d->h * z;
+    ui2d_push_clip(u, r);
+    if (d->checker) {                     // squares behind it (only where it shows)
+        float q = 10;
+        float ax = x0 > r.x ? x0 : r.x, ay = y0 > r.y ? y0 : r.y;
+        float bx = x0 + w < r.x + r.w ? x0 + w : r.x + r.w, by = y0 + h < r.y + r.h ? y0 + h : r.y + r.h;
+        ui2d_rect_fill(u, (ui2d_rect){ ax, ay, bx - ax, by - ay }, 0, (ui2d_color){ 46, 46, 52, 255 });
+        for (float y = ay - (float)((int)(ay - y0) % (int)(2 * q)); y < by; y += q)
+            for (float xx = ax - (float)((int)(ax - x0) % (int)(2 * q)); xx < bx; xx += q) {
+                if ((((int)((xx - x0) / q)) + ((int)((y - y0) / q))) % 2 == 0) continue;
+                float cx = xx < ax ? ax : xx, cy = y < ay ? ay : y, ex = xx + q > bx ? bx : xx + q, ey = y + q > by ? by : y + q;
+                if (ex > cx && ey > cy) ui2d_rect_fill(u, (ui2d_rect){ cx, cy, ex - cx, ey - cy }, 0, (ui2d_color){ 60, 60, 66, 255 });
+            }
+    }
+    ui2d_image(u, d->tex, (ui2d_rect){ x0, y0, w, h }, (ui2d_rect){ 0, 0, 1, 1 }, (ui2d_color){ 255, 255, 255, 255 });
+    if (d->grid && z >= 8) {              // a pixel grid, close up
+        ui2d_color g = { 0, 0, 0, 70 };
+        int a = (int)((r.x - x0) / z), b = (int)((r.x + r.w - x0) / z) + 1;
+        if (a < 0) a = 0;
+        if (b > d->w) b = d->w;
+        for (int i = a; i <= b; i++) ui2d_rect_fill(u, (ui2d_rect){ x0 + i * z, y0 > r.y ? y0 : r.y, 1, (h < r.h ? h : r.h) + 1 }, 0, g);
+        a = (int)((r.y - y0) / z); b = (int)((r.y + r.h - y0) / z) + 1;
+        if (a < 0) a = 0;
+        if (b > d->h) b = d->h;
+        for (int i = a; i <= b; i++) ui2d_rect_fill(u, (ui2d_rect){ x0 > r.x ? x0 : r.x, y0 + i * z, (w < r.w ? w : r.w) + 1, 1 }, 0, g);
+    }
+    if (d->mouse_px >= 0 && z >= 4)       // the pixel under the mouse, outlined
+        ui2d_rect_stroke(u, (ui2d_rect){ x0 + d->mouse_px * z, y0 + d->mouse_py * z, z, z }, 0, 1, (ui2d_color){ 255, 255, 255, 90 });
+    ui2d_pop_clip(u);
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    picture *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    double t = ed_file_time(d->path);
+    if (d->mtime != t) {                  // first time, or the file changed
+        bool again = d->mtime >= 0;
+        if (!load(d)) ed_log("can't read that picture");
+        else if (again) ed_log("picture changed: shown again");
+    }
+    // its bar: Squares, Grid, Fit, 1:1, and its size, its zoom, the pixel under the mouse
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    ui2d_rect b = ux_cut(&bar, 0, ux_check_w(x, "Squares"), 10);
+    ux_check(x, b, "squares", "Squares", &d->checker);
+    b = ux_cut(&bar, 0, ux_check_w(x, "Grid"), 10);
+    ux_check(x, b, "grid", "Grid", &d->grid);
+    b = ux_cut(&bar, 0, ux_button_w(x, NULL, "Fit"), 4);
+    if (ux_button_in(x, b, "fit", NULL, "Fit", UX_TEXT, false, true)) d->fitted = true;
+    b = ux_cut(&bar, 0, ux_button_w(x, NULL, "1:1"), 10);
+    if (ux_button_in(x, b, "one", NULL, "1:1", UX_TEXT, false, d->tex != 0) && d->r.w > 0) {
+        if (d->fitted) { d->zoom = fit_of(d); d->cx = d->w / 2.0f; d->cy = d->h / 2.0f; }
+        zoom_at(d, 1, d->r.x + d->r.w / 2, d->r.y + d->r.h / 2);
+    }
+    char info[200];
+    float z = d->fitted ? fit_of(d) : d->zoom;
+    if (!d->tex) snprintf(info, sizeof info, "can't read this picture");
+    else if (d->mouse_px >= 0) snprintf(info, sizeof info, "%d x %d px, %.0f%%, at %d, %d", d->w, d->h, z * 100, d->mouse_px, d->mouse_py);
+    else snprintf(info, sizeof info, "%d x %d px, %.0f%%", d->w, d->h, z * 100);
+    ux_text_in(x, bar, info, UX_MONO, th->text_sm, th->c[UX_TEXT3], 1);
+    // the picture: the wheel zooms at the mouse, a drag (left or middle) pans, a double click: 1:1 there, or fit
+    d->r = area;
+    ux_canvas_io io = ux_canvas(x, area, "picture");
+    float mx = area.x + io.mouse.x, my = area.y + io.mouse.y;
+    if (d->tex && area.w > 0) {
+        if (d->fitted) { d->zoom = fit_of(d); d->cx = d->w / 2.0f; d->cy = d->h / 2.0f; }
+        if (io.wheel != 0) {
+            float k = 1, n = io.wheel > 0 ? io.wheel : -io.wheel;
+            for (int i = 0; i < 8 && i < n + 0.5f; i++) k *= 1.2f;
+            zoom_at(d, io.wheel > 0 ? d->zoom * k : d->zoom / k, mx, my);
+        }
+        if (io.down && io.button != 1 && (io.delta.x != 0 || io.delta.y != 0)) {
+            d->fitted = false;
+            d->cx -= io.delta.x / d->zoom;
+            d->cy -= io.delta.y / d->zoom;
+        }
+        // (it can't leave: a corner of it stays in view)
+        float hw = d->r.w / 2 / d->zoom, hh = d->r.h / 2 / d->zoom, keep = 24 / d->zoom;
+        if (d->cx < keep - hw) d->cx = keep - hw;
+        if (d->cx > d->w - keep + hw) d->cx = d->w - keep + hw;
+        if (d->cy < keep - hh) d->cy = keep - hh;
+        if (d->cy > d->h - keep + hh) d->cy = d->h - keep + hh;
+        if (io.double_clicked) {
+            if (d->fitted || d->zoom < 0.999f || d->zoom > 1.001f) zoom_at(d, 1, mx, my);
+            else d->fitted = true;
+        }
+        d->mouse_px = d->mouse_py = -1;
+        if (io.hovered) {
+            float x0 = d->r.x + d->r.w / 2 - d->cx * d->zoom, y0 = d->r.y + d->r.h / 2 - d->cy * d->zoom;
+            int px = (int)((mx - x0) / d->zoom), py = (int)((my - y0) / d->zoom);
+            if (mx >= x0 && my >= y0 && px < d->w && py < d->h) { d->mouse_px = px; d->mouse_py = py; }
+        }
+    }
+    paint(x, d);
+    return false;                         // (nothing to save: it's a viewer)
+}
+
+void doc_menu_ux(ux *x, void *p) {       // its items in the Plugins menu, its picture in view (Replay's texviewer)
+    picture *d = p;
+    if (ux_menu_item(x, "Fit", NULL)) { d->zoom = fit_of(d); d->cx = d->w / 2.0f; d->cy = d->h / 2.0f; }
+    if (ux_menu_item(x, "1:1", NULL)) d->zoom = 1;
+}

@@ -1,0 +1,425 @@
+// hexedit: the hex editor (Replay's plugins/hexedit): any file's bytes, to look at, find, replace and change.
+// The offset, the bytes in hex, the same as text (CUI's hex view). Type hex digits over a byte to change it (the
+// changed ones tinted); Undo (Ctrl+Z) takes the last change back. Find: `DE AD BE EF`, `deadbeef`, or text
+// (`"quoted"` for text that looks like hex): every match tinted, Next / Previous (F3 / Shift+F3). Replace all: the
+// same length changes those bytes; another length makes the file again. Go to: `0x1F00`, `1F00h`, `8000`, `+16`,
+// `-16`. Under the bytes: the value at the cursor (u8 .. f64, little or big endian). Ctrl+S saves.
+// Its view is its own (on our widgets, editor/ux): a click puts the cursor on a byte, a drag (or Shift) chooses
+// some; the arrows, Page Up / Down, Home / End move it; the wheel and the bar on the right scroll.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <stdint.h>
+
+enum { MATCHES = 4096 };
+
+typedef struct change { size_t at; unsigned char was; int group; } change;
+
+typedef struct hexdoc {
+    char path[1024];
+    unsigned char *data;
+    size_t size;
+    unsigned char *orig;                  // as last saved (the tint of changed bytes; NULL: too big to keep)
+    change *undo;
+    int nundo, capundo, group;
+    bool resized;                         // a replace changed its length: saved whole
+    struct { size_t start, length, cursor; } sel;
+    size_t anchor;                        // (where a choice began)
+    int nibble;                           // (typing: 1 after a byte's first digit)
+    long long top;                        // the first row shown
+    int bpr, rows;                        // bytes a row, rows shown (last frame)
+    bool choosing, reveal;                // (a drag going on; the cursor to be brought into view)
+    char find[256], repl[256], go[64], status[256];
+    unsigned char pat[256], rpat[256];
+    int npat, nrpat;
+    size_t match[MATCHES];
+    int nmatch, cur;
+    bool big;                             // the values: big endian
+    char found[256];                      // (what the matches are for)
+} hexdoc;
+
+const char *files(void) { return "bin dat rom sav img iso dll exe so dylib pak sfs hex"; }
+const char *title(void) { return "Hex editor"; }      // (its name in menus, as Replay's P.title)
+const char *category(void) { return "Code"; }   // (the Plugins menu: Code >)
+
+static bool load(hexdoc *d) {
+    FILE *f = fopen(d->path, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n < 0) { fclose(f); return false; }
+    d->data = malloc(n ? n : 1);
+    d->size = fread(d->data, 1, n, f);
+    fclose(f);
+    d->orig = d->size <= (64u << 20) ? malloc(d->size ? d->size : 1) : NULL;   // (the tint: files up to 64 MiB)
+    if (d->orig) memcpy(d->orig, d->data, d->size);
+    return true;
+}
+
+void *open(const char *path) {
+    hexdoc *d = calloc(1, sizeof *d);
+    strncpy(d->path, path, sizeof d->path - 1);
+    if (!load(d)) { ed_log("can't read that file"); free(d); return NULL; }
+    return d;
+}
+
+void close(void *p) {
+    hexdoc *d = p;
+    free(d->data); free(d->orig); free(d->undo); free(d);
+}
+
+bool save(void *p, const char *path) {
+    hexdoc *d = p;
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    bool ok = fwrite(d->data, 1, d->size, f) == d->size;
+    ok &= fclose(f) == 0;
+    if (ok) {
+        free(d->orig);
+        d->orig = d->size <= (64u << 20) ? malloc(d->size ? d->size : 1) : NULL;
+        if (d->orig) memcpy(d->orig, d->data, d->size);
+        d->nundo = 0;
+        d->resized = false;
+    }
+    return ok;
+}
+
+static void remember(hexdoc *d, size_t at) {   // a byte about to change: kept for Undo
+    if (d->nundo == d->capundo) { d->capundo = d->capundo ? d->capundo * 2 : 256; d->undo = realloc(d->undo, d->capundo * sizeof *d->undo); }
+    d->undo[d->nundo++] = (change){ at, d->data[at], d->group };
+}
+
+static void undo(hexdoc *d) {
+    if (!d->nundo) return;
+    int g = d->undo[d->nundo - 1].group;
+    while (d->nundo && d->undo[d->nundo - 1].group == g) { change *c = &d->undo[--d->nundo]; if (c->at < d->size) d->data[c->at] = c->was; }
+    d->found[0] = 1;                      // (matches counted again)
+}
+
+static int hexval(int c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+
+static int pattern(const char *s, unsigned char *out, int cap) {   // hex bytes, or text ("quoted" always text)
+    int n = (int)strlen(s);
+    if (n >= 2 && s[0] == '"' && s[n - 1] == '"') { n -= 2; if (n > cap) n = cap; memcpy(out, s + 1, n); return n; }
+    int k = 0, half = -1;
+    bool hex = true;
+    for (const char *c = s; *c && hex; c++) {
+        if (*c == ' ' || *c == ',') { if (half >= 0) { hex = false; } continue; }
+        int v = hexval(*c);
+        if (v < 0) { hex = false; break; }
+        if (half < 0) half = v; else { if (k < cap) out[k++] = (unsigned char)(half * 16 + v); half = -1; }
+    }
+    if (hex && half < 0 && k) return k;
+    n = (int)strlen(s);
+    if (n > cap) n = cap;
+    memcpy(out, s, n);
+    return n;
+}
+
+static void search(hexdoc *d) {
+    strcpy(d->found, d->find);
+    d->nmatch = 0;
+    d->npat = d->find[0] ? pattern(d->find, d->pat, sizeof d->pat) : 0;
+    if (!d->npat) return;
+    for (size_t i = 0; i + d->npat <= d->size && d->nmatch < MATCHES; i++)
+        if (d->data[i] == d->pat[0] && !memcmp(d->data + i, d->pat, d->npat)) { d->match[d->nmatch++] = i; i += d->npat - 1; }
+    if (d->cur >= d->nmatch) d->cur = 0;
+}
+
+static void go_match(hexdoc *d, int dir) {   // the next match after the cursor (dir 1) or before it (-1)
+    if (!d->nmatch) return;
+    int k = -1;
+    if (dir > 0) { for (int i = 0; i < d->nmatch; i++) if (d->match[i] > d->sel.cursor) { k = i; break; } if (k < 0) k = 0; }
+    else { for (int i = d->nmatch - 1; i >= 0; i--) if (d->match[i] < d->sel.cursor) { k = i; break; } if (k < 0) k = d->nmatch - 1; }
+    d->cur = k;
+    d->reveal = true;
+    d->sel.start = d->match[k];
+    d->sel.length = d->npat;
+    d->sel.cursor = d->match[k];
+    snprintf(d->status, sizeof d->status, "%d of %d%s", k + 1, d->nmatch, d->nmatch == MATCHES ? "+" : "");
+}
+
+static void replace_all(hexdoc *d) {
+    search(d);
+    d->nrpat = pattern(d->repl, d->rpat, sizeof d->rpat);
+    if (!d->nmatch) { strcpy(d->status, "nothing to replace"); return; }
+    int n = d->nmatch;
+    if (d->nrpat == d->npat) {            // the same length: changed in place, as edits (Undo takes them back)
+        d->group++;
+        for (int m = 0; m < n; m++)
+            for (int i = 0; i < d->npat; i++) { size_t at = d->match[m] + i; remember(d, at); d->data[at] = d->rpat[i]; }
+    } else {                              // another length: made again
+        size_t ns = d->size + (size_t)n * (d->nrpat - d->npat);
+        unsigned char *o = malloc(ns ? ns : 1);
+        size_t r = 0, w = 0;
+        for (int m = 0; m < n; m++) {
+            memcpy(o + w, d->data + r, d->match[m] - r); w += d->match[m] - r;
+            memcpy(o + w, d->rpat, d->nrpat); w += d->nrpat;
+            r = d->match[m] + d->npat;
+        }
+        memcpy(o + w, d->data + r, d->size - r);
+        free(d->data);
+        d->data = o;
+        d->size = ns;
+        d->nundo = 0;                     // (the offsets moved: no undo across it)
+        d->resized = true;
+        free(d->orig); d->orig = NULL;
+        memset(&d->sel, 0, sizeof d->sel);
+        d->anchor = 0;
+    }
+    snprintf(d->status, sizeof d->status, "%d replaced%s", n, n == MATCHES ? " (the first 4096: again for more)" : "");
+    search(d);
+}
+
+static void go_to(hexdoc *d) {   // 0x1F00, 1F00h, 8000, +16, -16
+    const char *s = d->go;
+    while (*s == ' ') s++;
+    int rel = *s == '+' ? 1 : *s == '-' ? -1 : 0;
+    if (rel) s++;
+    long long v;
+    char *end;
+    size_t l = strlen(s);
+    if (!strncmp(s, "0x", 2) || !strncmp(s, "0X", 2)) v = strtoll(s + 2, &end, 16);
+    else if (l && (s[l - 1] == 'h' || s[l - 1] == 'H')) v = strtoll(s, &end, 16);
+    else v = strtoll(s, &end, 10);
+    long long at = rel ? (long long)d->sel.cursor + rel * v : v;
+    if (at < 0) at = 0;
+    if ((size_t)at >= d->size) at = d->size ? (long long)d->size - 1 : 0;
+    d->sel.cursor = d->sel.start = d->anchor = (size_t)at;
+    d->sel.length = d->size ? 1 : 0;
+    d->nibble = 0;
+    d->reveal = true;
+}
+
+static uint64_t read_n(hexdoc *d, size_t at, int n) {
+    uint64_t v = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t b = d->data[at + i];
+        if (d->big) v = v << 8 | b; else v |= b << (8 * i);
+    }
+    return v;
+}
+
+static void values(ux *x, hexdoc *d, ui2d_rect r) {   // the value at the cursor
+    const ux_theme *th = ux_get_theme(x);
+    size_t at = d->sel.cursor, left = at < d->size ? d->size - at : 0;
+    char line[512] = "";
+    int o = 0;
+    if (left >= 1) o += snprintf(line + o, sizeof line - o, "u8 %u  i8 %d", (unsigned)d->data[at], (int)(signed char)d->data[at]);
+    if (left >= 2) { uint64_t v = read_n(d, at, 2); o += snprintf(line + o, sizeof line - o, "   u16 %u  i16 %d", (unsigned)v, (int)(int16_t)v); }
+    if (left >= 4) {
+        uint64_t v = read_n(d, at, 4);
+        uint32_t u = (uint32_t)v;
+        float f;
+        memcpy(&f, &u, 4);
+        o += snprintf(line + o, sizeof line - o, "   u32 %u  i32 %d  f32 %g", u, (int32_t)u, (double)f);
+    }
+    if (left >= 8) { uint64_t v = read_n(d, at, 8); double g; memcpy(&g, &v, 8); o += snprintf(line + o, sizeof line - o, "   f64 %g", g); }
+    ui2d_rect cb = ux_cut(&r, 1, ux_check_w(x, "Big endian"), 8);
+    ux_check(x, cb, "big", "Big endian", &d->big);
+    char where[96];
+    snprintf(where, sizeof where, "at 0x%llX (%llu)", (unsigned long long)at, (unsigned long long)at);
+    ui2d_rect wr = ux_cut(&r, 0, ux_text_w(x, UX_MONO, th->text_sm, where) + 4, 12);
+    ux_text_in(x, wr, where, UX_MONO, th->text_sm, th->c[UX_TEXT3], -1);
+    ux_text_in(x, r, line, UX_MONO, th->text_sm, th->c[UX_TEXT], -1);
+}
+
+// ---- the view: the offset, the bytes in hex, the same as text -------------------------------------------------
+
+static int match_at(hexdoc *d, size_t at) {   // the match a byte is in (-1: none); the matches are in order
+    int lo = 0, hi = d->nmatch - 1, k = -1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (d->match[m] <= at) { k = m; lo = m + 1; } else hi = m - 1; }
+    return k >= 0 && at < d->match[k] + (size_t)d->npat ? k : -1;
+}
+
+static void move_to(hexdoc *d, long long at, bool extend) {   // the cursor there (Shift, a drag: the choice grows)
+    if (!d->size) return;
+    if (at < 0) at = 0;
+    if ((size_t)at >= d->size) at = (long long)d->size - 1;
+    d->sel.cursor = (size_t)at;
+    if (!extend) d->anchor = (size_t)at;
+    size_t a = d->anchor < d->sel.cursor ? d->anchor : d->sel.cursor, b = d->anchor < d->sel.cursor ? d->sel.cursor : d->anchor;
+    d->sel.start = a;
+    d->sel.length = b - a + 1;
+    d->nibble = 0;
+    d->reveal = true;
+}
+
+static void type_digit(hexdoc *d, int v) {   // a hex digit over the cursor's byte: its high half, then its low
+    size_t at = d->sel.cursor;
+    if (at >= d->size) return;
+    if (!d->nibble) { d->group++; remember(d, at); d->data[at] = (unsigned char)(v << 4 | (d->data[at] & 15)); d->nibble = 1; }
+    else {
+        d->data[at] = (unsigned char)((d->data[at] & 0xF0) | v);
+        d->nibble = 0;
+        if (at + 1 < d->size) { d->sel.cursor = d->sel.start = d->anchor = at + 1; d->sel.length = 1; d->reveal = true; }
+    }
+    d->found[0] = 1;                      // (matches counted again)
+    d->status[0] = 0;
+}
+
+static void keys(ux *x, hexdoc *d) {
+    if (ux_wants_keyboard(x)) return;
+    bool shift = (ux_mods(x) & 2) != 0;
+    long long c = (long long)d->sel.cursor, row = d->bpr > 0 ? d->bpr : 16, page = row * (d->rows > 1 ? d->rows - 1 : 1);
+    if (ux_key(x, 0x40000050, false)) move_to(d, c - 1, shift);                        // (left, right, up, down)
+    if (ux_key(x, 0x4000004F, false)) move_to(d, c + 1, shift);
+    if (ux_key(x, 0x40000052, false)) move_to(d, c - row, shift);
+    if (ux_key(x, 0x40000051, false)) move_to(d, c + row, shift);
+    if (ux_key(x, 0x4000004B, false)) { move_to(d, c - page, shift); d->top -= d->rows - 1; }   // (page up, down)
+    if (ux_key(x, 0x4000004E, false)) { move_to(d, c + page, shift); d->top += d->rows - 1; }
+    if (ux_key(x, 0x4000004A, false)) move_to(d, c - c % row, shift);                  // (home, end: the row's)
+    if (ux_key(x, 0x4000004D, false)) move_to(d, c - c % row + row - 1, shift);
+    if (ux_key(x, 0x4000004A, true)) move_to(d, 0, shift);                             // (Ctrl: the file's)
+    if (ux_key(x, 0x4000004D, true)) move_to(d, (long long)d->size - 1, shift);
+    for (int k = 0; k < 16; k++) if (ux_key(x, k < 10 ? '0' + k : 'a' + k - 10, false)) type_digit(d, k);
+}
+
+static void view(ux *x, hexdoc *d, ui2d_rect r) {
+    const ux_theme *th = ux_get_theme(x);
+    ui2d_ctx *u = ux_ui2d(x);
+    float fs = th->text_sm + 0.5f, cw = ux_text_w(x, UX_MONO, fs, "0"), lh = roundf(fs * 1.6f);
+    ui2d_rect_fill(u, r, th->radius, th->c[UX_SURFACE]);
+    ui2d_rect bar = ux_cut(&r, 1, 10, 0);
+    r = (ui2d_rect){ r.x + 8, r.y + 4, r.w - 12, r.h - 8 };
+    // as many bytes a row as fit (16, 8 or 4): the offset (8 digits), each byte 3 (a gap after 8), the text 1 each
+    int bpr = 16;
+    while (bpr > 4 && (10 + bpr * 3 + (bpr > 8 ? 1 : 0) + 2 + bpr) * cw > r.w) bpr /= 2;
+    d->bpr = bpr;
+    d->rows = (int)(r.h / lh);
+    if (d->rows < 1) d->rows = 1;
+    long long nrows = ((long long)d->size + bpr - 1) / bpr;
+    if (d->reveal) {                      // (the cursor into view)
+        long long cr = (long long)(d->sel.cursor / bpr);
+        if (cr < d->top) d->top = cr;
+        if (cr >= d->top + d->rows) d->top = cr - d->rows + 1;
+        d->reveal = false;
+    }
+    float hx = r.x + 10 * cw, tx = hx + (bpr * 3 + (bpr > 8 ? 1 : 0) + 2) * cw;
+    // the mouse: a byte under it (in the hex or the text), the wheel
+    ux_canvas_io io = ux_canvas(x, r, "bytes");
+    if (io.wheel != 0) d->top -= (long long)(io.wheel * 3);
+    long long most = nrows - d->rows;
+    if (d->top > most) d->top = most;
+    if (d->top < 0) d->top = 0;
+    float mx = r.x + io.mouse.x, my = r.y + io.mouse.y;
+    long long mrow = d->top + (long long)floorf((my - r.y) / lh);
+    long long under = -1;
+    if (mx >= hx && mx < tx - 2 * cw) {
+        float k = (mx - hx) / cw;
+        if (bpr > 8 && k >= 8 * 3) k -= 1;
+        under = mrow * bpr + (long long)(k / 3);
+    } else if (mx >= tx && mx < tx + bpr * cw) under = mrow * bpr + (long long)((mx - tx) / cw);
+    if (under >= (long long)d->size) under = (long long)d->size - 1;
+    if (io.pressed && io.button == 0 && under >= 0) { move_to(d, under, (ux_mods(x) & 2) != 0); d->choosing = true; d->reveal = false; }
+    if (d->choosing) {
+        if (!io.down) d->choosing = false;
+        else if (under >= 0 && (size_t)under != d->sel.cursor) { move_to(d, under, true); d->reveal = false; }
+    }
+    // the rows
+    ui2d_push_clip(u, (ui2d_rect){ r.x - 4, r.y - 4, r.w + 8, r.h + 8 });
+    ui2d_color sel = th->c[UX_ACCENT_SUBTLE], found = { 80, 150, 255, 60 }, here = { 255, 200, 60, 110 }, changed = { 90, 200, 120, 90 };
+    for (int i = 0; i <= d->rows; i++) {
+        long long rowi = d->top + i;
+        size_t at0 = (size_t)rowi * bpr;
+        if (rowi >= nrows) break;
+        float y = r.y + i * lh;
+        char off[24], hex[80], txt[24];
+        snprintf(off, sizeof off, "%08llX", (unsigned long long)at0);
+        int n = 0;
+        for (int k = 0; k < bpr; k++) {
+            size_t at = at0 + k;
+            float bx = hx + (k * 3 + (bpr > 8 && k >= 8 ? 1 : 0)) * cw, cx = tx + k * cw;
+            if (at < d->size) {
+                ui2d_color *tint = NULL;
+                int m = d->nmatch ? match_at(d, at) : -1;
+                if (d->orig && d->data[at] != d->orig[at]) tint = &changed;
+                if (m >= 0) tint = m == d->cur ? &here : &found;
+                if (d->sel.length && at >= d->sel.start && at < d->sel.start + d->sel.length) tint = &sel;
+                if (tint) {
+                    ui2d_rect_fill(u, (ui2d_rect){ bx - 2, y, 2 * cw + 4, lh }, 2, *tint);
+                    ui2d_rect_fill(u, (ui2d_rect){ cx, y, cw, lh }, 0, *tint);
+                }
+                if (at == d->sel.cursor) {        // (the cursor: a line under the digit being typed, a box on its text)
+                    float ux0 = bx + (d->nibble ? cw : 0);
+                    ui2d_rect_fill(u, (ui2d_rect){ ux0, y + lh - 3, cw, 2 }, 1, th->c[UX_ACCENT]);
+                    ui2d_rect_stroke(u, (ui2d_rect){ cx, y, cw, lh }, 0, 1, th->c[UX_ACCENT]);
+                }
+                n += snprintf(hex + n, sizeof hex - n, "%02X %s", d->data[at], bpr > 8 && k == 7 ? " " : "");
+                unsigned char ch = d->data[at];
+                txt[k] = ch >= 32 && ch < 127 ? (char)ch : '.';
+            } else { txt[k] = 0; break; }
+            txt[k + 1] = 0;
+        }
+        if (at0 >= d->size) txt[0] = 0;
+        ux_text_in(x, (ui2d_rect){ r.x, y, 9 * cw, lh }, off, UX_MONO, fs, th->c[UX_TEXT3], -1);
+        ux_text_in(x, (ui2d_rect){ hx, y, (bpr * 3 + 2) * cw, lh }, hex, UX_MONO, fs, th->c[UX_TEXT], -1);
+        ux_text_in(x, (ui2d_rect){ tx, y, (bpr + 1) * cw, lh }, txt, UX_MONO, fs, th->c[UX_TEXT2], -1);
+    }
+    ui2d_pop_clip(u);
+    // the bar: where the view is in the file, dragged
+    if (nrows > d->rows) {
+        float k = (float)d->rows / nrows, bh = fmaxf(20, bar.h * k), by = bar.y + (bar.h - bh) * ((float)d->top / (float)most);
+        ux_canvas_io b = ux_canvas(x, bar, "scrollbar");
+        if (b.down) {
+            float f = (b.mouse.y - bh / 2) / fmaxf(1, bar.h - bh);
+            d->top = (long long)(f * most + 0.5f);
+            if (d->top < 0) d->top = 0;
+            if (d->top > most) d->top = most;
+        }
+        ui2d_rect_fill(u, (ui2d_rect){ bar.x + 3, by, 4, bh }, 2, (ui2d_color){ 255, 255, 255, b.hovered || b.down ? 90 : 45 });
+    }
+}
+
+static bool button(ux *x, ui2d_rect *row, const char *icon, const char *label, bool on) {
+    return ux_button_in(x, ux_cut(row, 0, ux_button_w(x, icon, label), 6), label, icon, label, UX_TEXT, false, on);
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    hexdoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    if (strcmp(d->find, d->found)) search(d);
+    if (!ux_wants_keyboard(x) && ux_key(x, 'z', true)) undo(d);
+    if (ux_key(x, 0x4000003C, false)) go_match(d, (ux_mods(x) & 2) ? -1 : 1);   // (F3, Shift+F3)
+    keys(x, d);
+    // the bars: find, previous, next, undo; replace, go to
+    ui2d_rect row = ux_cut(&area, 2, th->row, 6);
+    ui2d_rect fr = ux_cut(&row, 0, fminf(260, row.w * 0.45f), 6);
+    if (ux_line(x, "find", fr, d->find, sizeof d->find, "Find: DE AD BE EF, or text", UX_ICON_SEARCH) == UX_LINE_ENTER) {
+        ux_focus(x, "find", d->find);     // (Enter: the next, the text kept)
+        if (strcmp(d->find, d->found)) search(d);
+        go_match(d, (ux_mods(x) & 2) ? -1 : 1);
+    }
+    if (button(x, &row, NULL, "Previous", d->nmatch > 0)) go_match(d, -1);
+    if (button(x, &row, NULL, "Next", d->nmatch > 0)) go_match(d, 1);
+    ui2d_rect ub = ux_cut(&row, 1, ux_button_w(x, UX_ICON_UNDO_2, "Undo"), 0);
+    if (ux_button_in(x, ub, "undo", UX_ICON_UNDO_2, "Undo", UX_TEXT, false, d->nundo > 0)) undo(d);
+    row = ux_cut(&area, 2, th->row, 6);
+    ui2d_rect rr = ux_cut(&row, 0, fminf(200, row.w * 0.35f), 6);
+    ux_input(x, "repl", rr, d->repl, sizeof d->repl, "Replace with");
+    if (button(x, &row, NULL, "Replace all", d->nmatch > 0)) replace_all(d);
+    ui2d_rect gr = ux_cut(&row, 0, fminf(170, row.w * 0.5f), 6);
+    if (ux_line(x, "go", gr, d->go, sizeof d->go, "Go to: 0x1F00, +16", NULL) == UX_LINE_ENTER) { ux_focus(x, "go", d->go); go_to(d); }
+    if (button(x, &row, NULL, "Go", d->go[0] != 0)) go_to(d);
+    char info[400];
+    snprintf(info, sizeof info, "%llu bytes%s%s%s%s", (unsigned long long)d->size, d->find[0] ? (d->nmatch ? ", found" : ", not found") : "",
+             d->status[0] ? ": " : "", d->status, d->resized ? " (its length changed: saved whole)" : "");
+    ux_text_in(x, ux_cut(&area, 2, th->row - 4, 4), info, UX_REGULAR, th->text_sm, th->c[UX_TEXT3], -1);
+    if (d->size) values(x, d, ux_cut(&area, 3, th->row, 6));
+    view(x, d, area);
+    bool dirty = d->resized;
+    if (!dirty && d->orig) for (int i = 0; i < d->nundo && !dirty; i++) dirty = d->undo[i].at < d->size && d->data[d->undo[i].at] != d->orig[d->undo[i].at];
+    if (!dirty && !d->orig) dirty = d->nundo > 0;
+    return dirty;
+}
+
+void doc_menu_ux(ux *x, void *p) {       // its items in the Plugins menu, its file in view (Replay's)
+    hexdoc *d = p;
+    if (ux_menu_item_ex(x, "Find next", UX_ICON_SEARCH, "F3", d->find[0] != 0, false)) go_match(d, 1);
+    if (ux_menu_item_ex(x, "Find previous", NULL, "Shift F3", d->find[0] != 0, false)) go_match(d, -1);
+    if (ux_menu_item_ex(x, "Replace all", NULL, NULL, d->find[0] != 0, false)) replace_all(d);
+    if (ux_menu_item_ex(x, "Go to", NULL, NULL, d->go[0] != 0, false)) go_to(d);
+    if (ux_menu_item_ex(x, "Undo", UX_ICON_UNDO_2, "Ctrl Z", d->nundo > 0, false)) undo(d);
+}

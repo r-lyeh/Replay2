@@ -1,0 +1,109 @@
+// director: the round. New rocks keep coming from the edges, a little sooner each time; a ship that dies bursts
+// into sparks; when every ship is gone the one that lived longest wins, and beats the record (the longest life
+// yet) or not. Space, enter or escape (anyone's, after a second) or rules.restart_after seconds: the next round.
+// It lives on /objects/game (its director component). (Replay's also kept the record between runs, a savegame:
+// not here yet.)
+#import "replay"
+#import "space"
+
+static const char *RESTART[] = { "space", "return", "keypad enter", "escape", "pad a", "pad start" };
+static bool pressed(rp_world *w) {
+    rp_node *in[8];
+    int n = rp_select(w, "/data/input/*", in, 8);
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < countof(RESTART); k++) if (rp_bool(in[i], f"held.{RESTART[k]}".data())) return true;
+    return false;
+}
+
+static void rock(rp_world *w, rp_node *s, rp_node *rules) {   // a big one, from an edge, heading across
+    double aw = rp_num(rules, "arena.w"), ah = rp_num(rules, "arena.h");
+    double t = space_rand(s, "seed"), x, y;
+    if (space_rand(s, "seed") < 0.5) { x = (t - 0.5) * aw; y = (space_rand(s, "seed") < 0.5 ? -1 : 1) * ah / 2; }
+    else { x = (space_rand(s, "seed") < 0.5 ? -1 : 1) * aw / 2; y = (t - 0.5) * ah; }
+    double tx = (space_rand(s, "seed") - 0.5) * aw * 0.5, ty = (space_rand(s, "seed") - 0.5) * ah * 0.5;   // (aimed near the middle)
+    double d = fmax(1, sqrt((tx - x) * (tx - x) + (ty - y) * (ty - y)));
+    double lo = rp_num(rules, "rocks.speed_min"), speed = lo + space_rand(s, "seed") * (rp_num(rules, "rocks.speed_max") - lo);
+    double r0 = space_rand(s, "seed") * 6.28, spin = (space_rand(s, "seed") - 0.5) * 2 * rp_num(rules, "rocks.spin");
+    long long id = rp_int(s, "rocks") + 1;
+    rp_set_int(s, "rocks", id);
+    rp_node *r = rp_spawn(w, f"/entities/rocks/{id}".data(), NULL);
+    rp_set_num(r, "transform.x", x); rp_set_num(r, "transform.y", y); rp_set_num(r, "transform.r", r0);
+    rp_set_num(r, "vel.x", (tx - x) / d * speed); rp_set_num(r, "vel.y", (ty - y) / d * speed);
+    rp_set_str(r, "rock.size", "big"); rp_set_num(r, "rock.spin", spin);
+    double iw = rp_num(rules, "rocks.sizes.big.w");
+    rp_set_str(r, "image.value", rp_str(rules, "rocks.sizes.big.image"));
+    rp_set_num(r, "image.w", iw); rp_set_num(r, "image.h", iw);
+}
+
+static void new_round(rp_world *w, rp_node *s, rp_node *rules) {
+    rp_set_int(s, "round", rp_int(s, "round") + 1);
+    rp_set_bool(s, "over", false); rp_set_str(s, "winner", ""); rp_set_num(s, "time", 0); rp_set_num(s, "wait", 0);
+    rp_set_num(s, "every", rp_num(rules, "rocks.every")); rp_set_num(s, "next", rp_num(rules, "rocks.every"));
+    rp_set_json(s, "spent", "{}"); rp_set_json(s, "boom", "{}");
+    if (rp_node_at(w, "/entities/rocks")) rp_remove(w, "/entities/rocks");
+    rp_spawn(w, "/entities/rocks", NULL);
+    for (long long i = 0, n = rp_int(rules, "rocks.first"); i < n; i++) rock(w, s, rules);
+}
+
+const char *requires(void) { return "director"; }
+
+void run(rp_world *w, rp_node *n, double dt) {
+    rp_node *rules = rp_node_at(w, "/data/rules"), *s = rp_node_at(w, "/data/state");
+    if (rp_int(s, "round") == 0) { new_round(w, s, rules); return; }
+    rp_node *ships[8], *all[16];
+    int na = rp_select(w, "/objects/*", all, 16), ns = 0;
+    for (int i = 0; i < na; i++) if (rp_has(all[i], "ship") && ns < 8) ships[ns++] = all[i];
+    long long round = rp_int(s, "round");
+    for (int i = 0; i < ns; i++) {                         // a ship gone this round: a burst, in its colour
+        rp_node *sh = ships[i];
+        long long p = rp_int(sh, "ship.player");
+        if (!rp_bool(sh, "ship.alive") && rp_int(sh, "ship.round") == round && rp_int(s, f"boom.p{p}".data()) != round) {
+            rp_set_int(s, f"boom.p{p}".data(), round);
+            space_burst(w, rp_num(sh, "transform.x"), rp_num(sh, "transform.y"), 26, 60, 280, 0.6, 1.4, 12,
+                        (int)rp_int(sh, "image.color[0]"), (int)rp_int(sh, "image.color[1]"), (int)rp_int(sh, "image.color[2]"),
+                        (long long)floor(space_rand(s, "seed") * 2147483646) + 1);
+        }
+    }
+    for (int i = rp_count(s, "spent") - 1; i >= 0; i--) {   // (shots gone: forget them)
+        const char *path = rp_key(s, "spent", i);
+        if (!rp_node_at(w, path)) rp_unset(s, f"spent.{path}".data());
+    }
+    if (rp_bool(s, "over")) {                              // the banner's up: wait, or a key
+        double wait = rp_num(s, "wait") + dt;
+        rp_set_num(s, "wait", wait);
+        double after = rp_has(rules, "restart_after") ? rp_num(rules, "restart_after") : 6;
+        if (wait >= after || (wait > 1 && pressed(w))) new_round(w, s, rules);
+        return;
+    }
+    rp_set_num(s, "time", rp_num(s, "time") + dt);
+    double next = rp_num(s, "next") - dt;
+    rp_set_num(s, "next", next);
+    if (next <= 0) {
+        rp_node *kids[64];
+        if (rp_children(w, rp_node_at(w, "/entities/rocks"), kids, 64) < rp_int(rules, "rocks.max")) rock(w, s, rules);
+        double every = fmax(rp_num(rules, "rocks.every_min"), rp_num(s, "every") * rp_num(rules, "rocks.ramp"));
+        rp_set_num(s, "every", every);
+        rp_set_num(s, "next", every);
+    }
+    bool alive = false;
+    double best = -1;
+    char who[8] = "";
+    for (int i = 0; i < ns; i++) {
+        rp_node *sh = ships[i];
+        double t = rp_num(sh, "ship.time");
+        if (rp_bool(sh, "ship.alive") || rp_int(sh, "ship.round") != round) alive = true;
+        if (t > best) { best = t; snprintf(who, sizeof who, "P%lld", rp_int(sh, "ship.player")); }
+        else if (t == best) who[0] = 0;
+    }
+    if (alive || rp_num(s, "time") < 0.5) return;
+    rp_set_bool(s, "over", true); rp_set_str(s, "winner", who); rp_set_num(s, "best", best); rp_set_num(s, "wait", 0);   // everyone's gone
+    if (who[0] && best > rp_num(s, "record.time")) {
+        int p = who[1] - '0';
+        rp_set_num(s, "record.time", best);
+        char by[16];
+        snprintf(by, sizeof by, "%s%s", who, rp_player(w, p) ? "" : " (AI)");
+        rp_set_str(s, "record.who", by);
+        rp_set_int(s, "record.round", round);
+        rp_log(w, f"a new record: {who}".data());
+    }
+}

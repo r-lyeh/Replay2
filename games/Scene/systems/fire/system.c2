@@ -1,0 +1,41 @@
+// fire: every ship of the fleet shoots now and then, after a random wait between /data/rules' fire.every_min and
+// every_max seconds. A shot is an entity: spawned under /entities/shots while playing, never saved (Stop clears
+// them). Its `shot` component comes from /classes/shot (its life). The randomness comes from /data/state's seed
+// (world data), so a rewind replays the same shots
+#import "replay"
+
+double rand01(rp_node *s) {                       // 0..1 (Park-Miller)
+    double seed = fmod(rp_num(s, "state.seed") * 16807, 2147483647);
+    rp_set_num(s, "state.seed", seed);
+    return seed / 2147483647;
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *r = rp_node_at(w, "/data/rules"), *fleet = rp_node_at(w, "/objects/fleet");
+    if (!s || !r || !fleet) return;
+    double mn = rp_num(r, "rules.fire.every_min"), mx = rp_num(r, "rules.fire.every_max"), speed = rp_num(r, "rules.fire.speed");
+    rp_node *ships[64];
+    int n = rp_children(w, fleet, ships, 64);
+    for (int i = 0; i < n; i++) {
+        if (!rp_has(ships[i], "vel")) continue;
+        char key[96];
+        snprintf(key, sizeof key, "cool.%s", rp_name(ships[i]));
+        double left = rp_has(s, key) ? rp_num(s, key) : rand01(s) * mx;
+        left -= dt;
+        if (left <= 0) {
+            double vx = rp_num(ships[i], "vel.x"), vy = rp_num(ships[i], "vel.y"), len = sqrt(vx * vx + vy * vy);
+            if (len > 0) {                        // (out of the nose, the ship's speed added)
+                double dx = vx / len, dy = vy / len, x = rp_num(ships[i], "transform.x"), y = rp_num(ships[i], "transform.y");
+                int k = rp_int(s, "state.shots") + 1;
+                rp_set_int(s, "state.shots", k);
+                char path[64], comps[300];
+                snprintf(path, sizeof path, "/entities/shots/%d", k);
+                snprintf(comps, sizeof comps, "{ class: 'shot', transform: { x: %g, y: %g }, move: { x: %g, y: %g }, circle: { r: 2, fill: true }, color: [255, 230, 120] }",
+                         x + dx * 16, y + dy * 16, dx * speed + vx, dy * speed + vy);
+                rp_spawn(w, path, comps);
+            }
+            left = mn + rand01(s) * (mx - mn);
+        }
+        rp_set_num(s, key, left);
+    }
+}

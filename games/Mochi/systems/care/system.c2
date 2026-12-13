@@ -1,0 +1,127 @@
+// care: Mochi's needs drain as time goes (and while you were away: the computer's clock, at most 12 hours), what you
+// do for her (1..6, or the buttons along the bottom), her mood and its frames, dragging her somewhere (she sits on
+// the nearest spot when let go), and saving her (rp_save: /data/state in the player's folder) after each thing you
+// do and every 15 seconds; loaded when the game starts, so she's as you left her
+#import "replay"
+
+static const int BUTTON_X[6] = { -300, -180, -60, 60, 180, 300 };
+static double clamp(double v) { return fmax(0, fmin(100, v)); }
+static void show_saved(rp_world *w, double t) {
+    int d[6];
+    if (t > 0 && rp_wall_date(w, t, d)) rp_set_str(rp_node_at(w, "/objects/hud/saved"), "text.value", f"saved {d[0]:02}:{d[1]:02}:{d[2]:02}".data());
+}
+static void save(rp_world *w, rp_node *s) {
+    double now = rp_wall_time(w);
+    rp_set_num(s, "pet.saved_at", now);
+    rp_save(w, "mochi", "/data/state");
+    show_saved(w, now);
+}
+static void say(rp_world *w, rp_node *s, const char *msg) { rp_set_str(s, "pet.message", msg); rp_set_str(rp_node_at(w, "/objects/hud/speech"), "text.value", msg); }
+static void add(rp_node *s, const char *field, double by) { rp_set_num(s, field, clamp(rp_num(s, field) + by)); }
+static void act(rp_world *w, rp_node *s, int action) {
+    rp_set_num(s, "pet.mood_time", 0);
+    rp_set_int(s, "pet.care_count", rp_int(s, "pet.care_count") + 1);
+    if (action == 1) { add(s, "pet.hunger", 24); add(s, "pet.happiness", 3); rp_set_str(s, "pet.mood", "eat"); say(w, s, "Crunch crunch! A very tasty snack! <3"); }
+    else if (action == 2) { add(s, "pet.happiness", 20); add(s, "pet.energy", -13); rp_set_str(s, "pet.mood", "play"); say(w, s, "Wheee! Mochi is having the best time!"); }
+    else if (action == 3) { add(s, "pet.cleanliness", 35); add(s, "pet.happiness", 4); rp_set_str(s, "pet.mood", "groom"); say(w, s, "Squeaky clean and extra fluffy. *"); }
+    else if (action == 4) { rp_set_str(s, "pet.mood", "sleep"); say(w, s, "Tucking in... sweet dreams, Mochi. zZ"); }
+    else if (action == 5) { rp_set_num(s, "pet.affection", rp_num(s, "pet.affection") + 1); add(s, "pet.happiness", 12); rp_set_str(s, "pet.mood", "love"); say(w, s, "Mochi nuzzles your hand. So much love! <3"); }
+    else if (action == 6) { add(s, "pet.hunger", 12); rp_set_num(s, "pet.affection", rp_num(s, "pet.affection") + 2); add(s, "pet.happiness", 10); rp_set_str(s, "pet.mood", "treat"); say(w, s, "A special berry treat! You're Mochi's favourite."); }
+    save(w, s);
+}
+static void start(rp_world *w, rp_node *s) {   // once a play: as she was left, the time away counted
+    rp_load(w, "mochi");
+    rp_set_bool(s, "drag.loaded", true); rp_set_bool(s, "drag.on", false);
+    double now = rp_wall_time(w), saved = rp_num(s, "pet.saved_at");
+    if (rp_num(s, "pet.born_at") == 0) rp_set_num(s, "pet.born_at", now);
+    if (saved > 0 && now > saved) {
+        double away = fmin(now - saved, 12 * 3600);
+        rp_set_num(s, "pet.hunger", clamp(rp_num(s, "pet.hunger") - away * 0.12 / 60));   // (a sixtieth of the awake rates: she naps)
+        rp_set_num(s, "pet.happiness", clamp(rp_num(s, "pet.happiness") - away * 0.045 / 60));
+        rp_set_num(s, "pet.cleanliness", clamp(rp_num(s, "pet.cleanliness") - away * 0.035 / 60));
+        int mins = (int)floor((now - saved) / 60);
+        if (mins >= 1 && mins < 60) say(w, s, f"Mochi missed you for {mins} {mins == 1 ? \"minute\" : \"minutes\"}! <3".data());
+        else if (mins >= 60) say(w, s, f"Welcome back! {mins / 60} h away, Mochi waited. <3".data());
+        show_saved(w, saved);
+    } else say(w, s, rp_str(s, "pet.message"));
+    rp_set_int(s, "pet.age_days", 1 + (long long)floor((now - rp_num(s, "pet.born_at")) / 86400));
+    rp_set_str(s, "pet.mood", "idle"); rp_set_num(s, "pet.mood_time", 0);
+    rp_node *a = rp_node_at(w, "/data/rules"), *m = rp_node_at(w, "/objects/mochi");
+    const char *an = rp_str(s, "pet.anchor");
+    if (rp_has(a, f"anchors.{an}.x".data())) { rp_set_num(m, "transform.x", rp_num(a, f"anchors.{an}.x".data())); rp_set_num(m, "transform.y", rp_num(a, f"anchors.{an}.y".data())); }
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *m = rp_node_at(w, "/objects/mochi"), *rules = rp_node_at(w, "/data/rules");
+    if (!s || !m) return;
+    if (!rp_bool(s, "drag.loaded")) start(w, s);
+    for (int i = 0; i < 6; i++) if (rp_key_pressed(w, f"{i + 1}".data(), 0)) act(w, s, i + 1);
+    dt = fmin(dt, 0.05);
+    double clock = rp_num(s, "pet.clock") + dt;
+    rp_set_num(s, "pet.clock", clock);
+    rp_set_num(s, "pet.save_clock", rp_num(s, "pet.save_clock") + dt);
+    rp_set_num(s, "pet.play_seconds", rp_num(s, "pet.play_seconds") + dt);
+    add(s, "pet.hunger", -dt * 0.12); add(s, "pet.happiness", -dt * 0.045); add(s, "pet.cleanliness", -dt * 0.035);
+    const char *mood = rp_str(s, "pet.mood");
+    if (!strcmp(mood, "sleep")) {
+        add(s, "pet.energy", dt * 4);
+        if (rp_num(s, "pet.energy") >= 99) { rp_set_str(s, "pet.mood", "idle"); rp_set_num(s, "pet.mood_time", 0); say(w, s, "Good morning, sleepy paws! ^_^"); }
+    } else add(s, "pet.energy", -dt * 0.055);
+    double mt = rp_num(s, "pet.mood_time") + dt;
+    rp_set_num(s, "pet.mood_time", mt);
+    mood = rp_str(s, "pet.mood");
+    int frame, k = (int)floor(mt * 7);    // (7 frames a second; idle: 3)
+    static const int EAT[4] = { 8, 9, 8, 10 }, PLAY[4] = { 4, 5, 6, 7 };
+    if (!strcmp(mood, "sleep")) frame = 15;
+    else if (!strcmp(mood, "eat")) frame = EAT[k % 4];
+    else if (!strcmp(mood, "groom")) frame = 12;
+    else if (!strcmp(mood, "play")) frame = PLAY[k % 4];
+    else if (!strcmp(mood, "love")) frame = 11;
+    else if (!strcmp(mood, "treat")) frame = 10;
+    else frame = (int)floor(clock * 3) % 4;
+    if (strcmp(mood, "idle") && strcmp(mood, "sleep") && mt >= 1.8) { rp_set_str(s, "pet.mood", "idle"); rp_set_num(s, "pet.mood_time", 0); }
+    rp_set_str(m, "image.frame", f"f{frame}".data());
+    rp_set_str(rp_node_at(w, "/objects/hud/stats1"), "text.value", f"HUNGER {(int)round(rp_num(s, \"pet.hunger\"))}  <3  HAPPY {(int)round(rp_num(s, \"pet.happiness\"))}".data());
+    rp_set_str(rp_node_at(w, "/objects/hud/stats2"), "text.value", f"ENERGY {(int)round(rp_num(s, \"pet.energy\"))}  *  CLEAN {(int)round(rp_num(s, \"pet.cleanliness\"))}".data());
+    // drag her: held, she follows the pointer (as grabbed); let go, she sits on the nearest spot (saved)
+    double mx = 9999, my = 9999;
+    rp_mouse(w, 1, &mx, &my);
+    double tx = rp_num(m, "transform.x"), ty = rp_num(m, "transform.y");
+    if (rp_key_pressed(w, "mouse left", 1)) {
+        bool on_button = false;
+        for (int i = 0; i < 6 && !on_button; i++) if (fabs(mx - BUTTON_X[i]) <= 52 && fabs(my - 240) <= 23) { on_button = true; act(w, s, i + 1); }
+        if (!on_button && fabs(mx - tx) <= 115 && fabs(my - ty) <= 77) {
+            rp_set_bool(s, "drag.on", true); rp_set_num(s, "drag.dx", tx - mx); rp_set_num(s, "drag.dy", ty - my);
+            rp_set_str(s, "pet.anchor", "custom");
+            say(w, s, "You can move Mochi anywhere, then let go! <3");
+        }
+    }
+    bool held = rp_key_down(w, "mouse left", 1);
+    if (held && rp_bool(s, "drag.on")) {
+        rp_set_num(m, "transform.x", fmax(-285, fmin(285, mx + rp_num(s, "drag.dx"))));
+        rp_set_num(m, "transform.y", fmax(-175, fmin(175, my + rp_num(s, "drag.dy"))));
+    }
+    if (!held && rp_bool(s, "drag.on")) {
+        tx = rp_num(m, "transform.x"); ty = rp_num(m, "transform.y");
+        const char *best = "carpet";
+        double bd = 1e18;
+        int na = rp_count(rules, "anchors");
+        for (int i = 0; i < na; i++) {
+            const char *name = rp_key(rules, "anchors", i);
+            double ax = rp_num(rules, f"anchors.{name}.x".data()), ay = rp_num(rules, f"anchors.{name}.y".data()), d = (tx - ax) * (tx - ax) + (ty - ay) * (ty - ay);
+            if (d < bd) { bd = d; best = name; }
+        }
+        char nm[32];
+        snprintf(nm, sizeof nm, "%s", best);
+        rp_set_str(s, "pet.anchor", nm);
+        rp_set_num(m, "transform.x", rp_num(rules, f"anchors.{nm}.x".data())); rp_set_num(m, "transform.y", rp_num(rules, f"anchors.{nm}.y".data()));
+        rp_set_bool(s, "drag.on", false);
+        say(w, s, f"Mochi is comfy on {rp_str(rules, f\"anchors.{nm}.label\".data())}. <3".data());
+        save(w, s);
+    }
+    if (rp_num(s, "pet.save_clock") >= 15) {   // (every 15 seconds of game time)
+        rp_set_num(s, "pet.save_clock", 0);
+        rp_set_int(s, "pet.age_days", 1 + (long long)floor((rp_wall_time(w) - rp_num(s, "pet.born_at")) / 86400));
+        save(w, s);
+    }
+}

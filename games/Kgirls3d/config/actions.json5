@@ -1,0 +1,7 @@
+// the controller's actions (FWK v1's keys): the stick, jump, fire (punch; in the air, kick), the camera's turn
+{
+  up: ["up", "w", "i", "pad up"], down: ["down", "s", "k", "pad down"],
+  left: ["left", "a", "j", "pad left"], right: ["right", "d", "l", "pad right"],
+  jump: ["z", "space", "pad a"], fire: ["x", "pad b", "pad x", "pad y"],
+  turn_left: ["q", "pad lb"], turn_right: ["e", "pad rb"],
+}

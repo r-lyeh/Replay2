@@ -1,0 +1,30 @@
+// beacon: lit while its intensity is over 0; its light pulses (its pulse speed: 50 = once a second); the ship sees it
+// and comes home
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *b = rp_node_at(w, "/objects/beacon"), *s = rp_node_at(w, "/data/state");
+    double t = rp_num(s, "state.t") + dt;
+    rp_set_num(s, "state.t", t);
+    double i = fmax(0, fmin(100, rp_num(b, "beacon.intensity"))) / 100;
+    bool lit = i > 0;
+    rp_set_bool(s, "state.lit", lit);
+    double c[3] = { rp_num(b, "beacon.fire[0]"), rp_num(b, "beacon.fire[1]"), rp_num(b, "beacon.fire[2]") };
+    double k = 0.35 + 0.65 * i, hz = fmax(1, fmin(100, rp_num(b, "beacon.pulse_speed"))) / 50;
+    double beat = 1 + 0.3 * sin(t * hz * 2 * 3.14159265358979);   // (the radius pulses)
+    char col[64];
+    rp_node *lamp = rp_node_at(w, "/objects/beacon/lamp"), *light = rp_node_at(w, "/objects/beacon/light"), *halo = rp_node_at(w, "/objects/beacon/halo");
+    rp_set_bool(lamp, "hidden.on", !lit); rp_set_bool(light, "hidden.on", !lit); rp_set_bool(halo, "hidden.on", !lit);
+    snprintf(col, sizeof col, "[%d, %d, %d]", (int)(c[0] * k), (int)(c[1] * k), (int)(c[2] * k));
+    rp_set_json(lamp, "color", col);
+    snprintf(col, sizeof col, "[%d, %d, %d, %d]", (int)c[0], (int)c[1], (int)c[2], (int)(40 + 200 * i));
+    rp_set_json(light, "color", col);
+    rp_set_num(light, "circle.r", (14 + 40 * i) * beat);
+    snprintf(col, sizeof col, "[%d, %d, %d, %d]", (int)c[0], (int)c[1], (int)c[2], (int)(8 + 40 * i));
+    rp_set_json(halo, "color", col);
+    rp_set_num(halo, "circle.r", (18 + 52 * i) * beat);
+    double sx = rp_num(s, "state.ship_x");
+    if (lit && sx > 205) sx -= 18 * dt;              // (it sees the light: home)
+    rp_set_num(s, "state.ship_x", sx);
+    rp_set_num(rp_node_at(w, "/objects/ship"), "transform.x", sx);
+}

@@ -1,0 +1,68 @@
+// game: Parcels, a Game & Watch in spirit. Parcels come down three chutes, a step each beat; the worker (left /
+// right, or A / D) catches them on his tray at the bottom. One that reaches the ground breaks: a miss; three and
+// it's over (space or enter: again). The beat quickens with the score.
+// Its state is data (/data/game's state: score, misses, man, boxes, ...): it saves, rewinds and shows in the tree
+// like anything else; the lcd system lights the segments from it.
+#import "replay"
+
+static const char *LEFT[] = { "left", "a", "pad dpleft", "pad left" };
+static const char *RIGHT[] = { "right", "d", "pad dpright", "pad right" };
+static const char *AGAIN[] = { "space", "return", "keypad enter", "pad a", "pad start" };
+
+static bool tapped(rp_node *in, const char **keys, int n) {
+    for (int i = 0; i < n; i++) if (rp_bool(in, f"taps.{keys[i]}".data())) return true;
+    return false;
+}
+
+static double rnd(rp_node *g) {                   // a deterministic random: the state keeps its seed (a rewind replays it)
+    long long s = rp_int(g, "state.seed") * 16807 % 2147483647;
+    rp_set_int(g, "state.seed", s);
+    return (double)s / 2147483647;
+}
+
+static void beat(rp_node *g) {                    // everything moves one step
+    int c[16], r[16], n = rp_count(g, "state.boxes"), kept = 0;
+    long long man = rp_int(g, "state.man");
+    rp_set_int(g, "state.splat", 0);
+    for (int i = 0; i < n && i < 16; i++) {
+        int bc = (int)rp_int(g, f"state.boxes[{i}].c".data()), br = (int)rp_int(g, f"state.boxes[{i}].r".data()) + 1;
+        if (br <= 4) { c[kept] = bc; r[kept] = br; kept++; }
+        else if (man == bc) rp_set_int(g, "state.score", rp_int(g, "state.score") + 1);   // (on the tray: caught)
+        else { rp_set_int(g, "state.misses", rp_int(g, "state.misses") + 1); rp_set_int(g, "state.splat", bc); }
+    }
+    if (rp_int(g, "state.misses") >= rp_int(g, "rules.misses")) rp_set_bool(g, "state.over", true);
+    else {
+        bool busy[4] = { false };
+        for (int i = 0; i < kept; i++) if (r[i] <= 2) busy[c[i]] = true;
+        long long want = rp_int(g, "state.score") / 15 + 1;   // (more at once as it goes)
+        if (want > 3) want = 3;
+        if (kept < want * 2 && rnd(g) < 0.6) {
+            int nc = 1 + (int)floor(rnd(g) * 3);
+            if (!busy[nc] && kept < 16) { c[kept] = nc; r[kept] = 1; kept++; }
+        }
+    }
+    rp_set_json(g, "state.boxes", "[]");
+    for (int i = 0; i < kept; i++) { rp_set_int(g, f"state.boxes[{i}].c".data(), c[i]); rp_set_int(g, f"state.boxes[{i}].r".data(), r[i]); }
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *g = rp_node_at(w, "/data/game"), *in = rp_node_at(w, "/data/input/p1");
+    if (!g || !in || !rp_has(g, "state") || !rp_has(g, "rules")) return;
+    if (rp_bool(g, "state.over")) {
+        if (tapped(in, AGAIN, countof(AGAIN)))
+            rp_set_json(g, "state", f"{{ score: 0, misses: 0, man: 2, boxes: [], splat: 0, t: 0, beats: 0, over: false, seed: {rp_int(g, \"state.seed\")} }}".data());
+    } else {
+        long long man = rp_int(g, "state.man");
+        if (tapped(in, LEFT, countof(LEFT)) && man > 1) rp_set_int(g, "state.man", man - 1);   // (moves at once, between beats)
+        if (tapped(in, RIGHT, countof(RIGHT)) && man < 3) rp_set_int(g, "state.man", rp_int(g, "state.man") + 1);
+        double t = rp_num(g, "state.t") + dt;
+        double every = fmax(rp_num(g, "rules.fastest"), rp_num(g, "rules.beat") - rp_int(g, "state.score") * rp_num(g, "rules.faster"));
+        if (t >= every) {
+            t -= every;
+            rp_set_int(g, "state.beats", rp_int(g, "state.beats") + 1);
+            rp_set_num(g, "state.t", t);
+            beat(g);
+        } else rp_set_num(g, "state.t", t);
+    }
+    if (rp_count(in, "taps")) rp_set_json(in, "taps", "{}");   // (seen: gone)
+}

@@ -1,0 +1,5 @@
+{
+  left: ["a", "left", "pad left"],
+  right: ["d", "right", "pad right"],
+  launch: ["space", "return", "pad a"],
+}

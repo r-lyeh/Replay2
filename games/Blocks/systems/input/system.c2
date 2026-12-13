@@ -1,0 +1,33 @@
+// input: a press moves or turns the piece at once; left / right held repeat (step does that, from state.move and
+// state.held). After a game over, Space skips the countdown
+#import "replay"
+#import "blocks"
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *r = rp_node_at(w, "/data/rules");
+    int cols = (int)rp_int(r, "rules.cols"), rows = (int)rp_int(r, "rules.rows");
+    char board[512];
+    snprintf(board, sizeof board, "%s", rp_str(s, "state.board"));
+    if (rp_bool(s, "state.over")) { if (rp_pressed(w, "drop", 0)) rp_set_num(s, "state.timeout", 0); return; }
+    if ((int)strlen(board) != cols * rows || rp_int(s, "state.kind") == 0) return;   // (step makes a game first)
+    rp_set_bool(s, "state.soft", rp_action(w, "soft", 0));
+    blocks_piece p;
+    blocks_get(s, &p);
+    for (int k = 0; k < 2; k++) {
+        const char *act = k ? "right" : "left";
+        int dir = k ? 1 : -1;
+        if (rp_pressed(w, act, 0)) {
+            rp_set_int(s, "state.move", dir); rp_set_num(s, "state.held", 0);
+            p.x += dir;
+            if (!blocks_fits(board, &p, cols, rows)) p.x -= dir;
+        } else if (rp_released(w, act, 0) && rp_int(s, "state.move") == dir) rp_set_int(s, "state.move", 0);
+    }
+    if (rp_pressed(w, "turn", 0) && blocks_try_turn(board, &p, 1, cols, rows)) rp_set_num(s, "state.ground", 0);
+    if (rp_pressed(w, "back", 0) && blocks_try_turn(board, &p, -1, cols, rows)) rp_set_num(s, "state.ground", 0);
+    if (rp_pressed(w, "drop", 0)) {
+        while (blocks_fits(board, &p, cols, rows)) p.y++;
+        p.y--;
+        rp_set_num(s, "state.ground", rp_num(r, "rules.lock"));   // (locks in the next step)
+    }
+    blocks_put(s, &p);
+}

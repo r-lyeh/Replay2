@@ -1,0 +1,67 @@
+ID|Comment|EN|ES
+CMD_CLOSE|Button: close the window|Close|Cerrar
+CMD_FIND|Command: search every text file of the world|Find in files...|Buscar en los ficheros...
+CMD_FIND_HINT|Hint in the empty search field|Text to find (2 letters or more)|Texto a buscar (2 letras o más)
+CMD_FIND_TITLE|Title of the find-in-files window|Find in files|Buscar en los ficheros
+CMD_HIDE|Command prefix: hide a panel (followed by its name)|Hide|Ocultar
+CMD_MATCH_CASE|Checkbox: upper and lower case must match|Match case|Mayúsculas y minúsculas
+CMD_QUICK_OPEN|Command: pick a file of the world by name|Go to file...|Ir a un fichero...
+CMD_SHOW|Command prefix: show a panel (followed by its name)|Show|Mostrar
+CMD_TODOS|Command: list the TODO / FIXME / XXX / HACK lines|TODOs (TODO, FIXME, XXX, HACK)|Pendientes (TODO, FIXME, XXX, HACK)
+CMD_TODOS_TITLE|Title of the TODOs window|TODOs|Pendientes
+CODE_NO_TEXT_FILES|Code panel: Open menu, when the world has no text files|No text files here.|No hay ficheros de texto.
+EDIT_REDO|Edit menu and top bar: redo (the action's name follows)|Redo|Rehacer
+EDIT_UNDO|Edit menu and top bar: undo (the action's name follows)|Undo|Deshacer
+HELP_DOCS|Help menu: opens the docs folder|Docs (README, DESIGN, PLUGINS...)|Documentación (README, DESIGN, PLUGINS...)
+MENU_EDIT|Top bar menu: Edit|Edit|Editar
+MENU_HELP|Top bar menu: Help|Help|Ayuda
+MENU_PLAY|Top bar menu: Play|Play|Jugar
+MENU_PLUGINS|Top bar menu: Plugins|Plugins|Plugins
+MENU_VIEW|Top bar menu: View|View|Ver
+MENU_WORLD|Top bar menu: World|World|Mundo
+NODE_DELETE|Scene tab, a node's right-click menu: delete|Delete|Borrar
+NODE_DUPLICATE|Scene tab, a node's right-click menu: duplicate|Duplicate|Duplicar
+NODE_NEW|Scene tab, a node's right-click menu: a new child node|New node|Nuevo nodo
+NODE_RENAME|Scene tab, a node's right-click menu: rename|Rename|Renombrar
+PLAY_CONTINUE|in editor/editor.c|Continue|Continuar
+PLAY_PAUSE|Play menu and top bar: pause the game|Pause|Pausa
+PLAY_PLAY|Play menu: start the game|Play|Jugar
+PLAY_RESUME|Play menu and top bar: resume the paused game|Resume|Continuar
+PLAY_STEP|Play menu: one tick|Step one tick|Avanzar un tick
+PLAY_STOP|Play menu: stop the game (the world as it was)|Stop|Detener
+STATUS_PAUSED|Status bar: the game is paused|paused|en pausa
+STATUS_PLAYING|Status bar: the game is running|playing|jugando
+STATUS_STOPPED|Status bar: the game is stopped|stopped|detenido
+TABM_BESIDE|Tab menu: open this file in the Beside panel|Open beside|Abrir al lado
+TABM_BROWSE|Tab menu: open the file's folder in the system's file manager|Browse folder|Abrir la carpeta
+TABM_CLOSE|Tab menu: close this tab|Close tab|Cerrar la pestaña
+TABM_CLOSE_OTHERS|Tab menu: close every other tab|Close other tabs|Cerrar las demás pestañas
+TABM_CLOSE_RIGHT|Tab menu: close the tabs to its right|Close tabs to the right|Cerrar las pestañas a la derecha
+TABM_CLOSE_UNMODIFIED|Tab menu: close the tabs without unsaved changes|Close unmodified tabs|Cerrar las pestañas sin cambios
+TABM_CODE|Tab menu: open the code of this node graph|Show the code|Ver el código
+TABM_COPY_PATH|Tab menu: copy the file's path|Copy path|Copiar la ruta
+TABM_GRAPH|Tab menu: open this code as a node graph|Show as a node graph|Ver como grafo de nodos
+TABM_SAVE|Tab menu: save this tab's file|Save|Guardar
+TAB_ASSETS|Name for the content browser tab|Assets|Recursos
+TAB_BESIDE|Name for the panel showing a second file beside the Edit panel|Beside|Al lado
+TAB_CONSOLE|Name for the console/terminal tab|Console|Consola
+TAB_EDIT|Name for the editing tab: code files, text files and the plugins' documents, each a tab inside it|Edit|Editar
+TAB_INSPECTOR|Name for the inspector tab (a node's components)|Inspector|Inspector
+TAB_LOG|Name for the log tab|Log|Registro
+TAB_SCENE|Name for the scene tree tab|Scene|Escena
+TAB_VIEWPORT|Name for the game's view tab|Viewport|Vista
+TIP_CONTINUE|in editor/editor.c|Continue: on to the next breakpoint (F5)|Continuar: hasta el siguiente punto de ruptura (F5)
+TIP_PLAY|Top bar tooltip: Play|Play: the systems run, the keys are the game's (F5)|Jugar: los sistemas corren, las teclas son del juego (F5)
+TIP_SAVE|Top bar tooltip: Save|Save the changed components (Ctrl S)|Guardar los componentes cambiados (Ctrl S)
+TIP_STEP|Top bar tooltip: Step|Step: one tick (1/60 s), paused (started first if it isn't)|Avanzar: un tick (1/60 s), en pausa (arranca antes si no lo está)
+TIP_STOP|Top bar tooltip: Stop|Stop: the world as it was before Play (F5)|Detener: el mundo como estaba antes de jugar (F5)
+TOAST_SAVED|Notice after Save; %d: how many files were written (keep the %d)|Saved: %d file(s)|Guardado: %d fichero(s)
+TOAST_SAVE_FAILED|Notice when Save failed; %s: the world folder (keep the %s)|Could not save to %s|No se pudo guardar en %s
+VIEW_RESET_LAYOUT|View menu: the panels as at first|Reset layout|Restablecer la disposición
+VIEW_SAVE_LAYOUT|View menu: keep the panels' layout in replay.ini|Save layout|Guardar la disposición
+VIEW_STYLE|View menu: opens the Style window|Style...|Estilo...
+WORLD_EXPORT|in editor/editor.c|Export...|Exportar...
+WORLD_OPEN|World menu: open another world (a folder)|Open world...|Abrir mundo...
+WORLD_QUIT|World menu: quit the editor|Quit|Salir
+WORLD_SAVE|World menu: save the changed components|Save|Guardar
+WORLD_SHOW_FOLDER|World menu: show the world's folder in the file manager|Show the world's folder|Mostrar la carpeta del mundo

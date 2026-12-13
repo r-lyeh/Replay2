@@ -1,0 +1,1 @@
+{ score: 0, lives: 3, started: false, over: false, bricks: 50 }

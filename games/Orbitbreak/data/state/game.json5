@@ -1,0 +1,17 @@
+{
+  t: 0,
+  angle: -1.5707963267948966,
+  score: 0,
+  best: 0,
+  combo: 1,
+  energy: 1,
+  pulse: 0,
+  spawn: 1,
+  dead: false,
+  flash: 0,
+  near: 0,
+  spin: 0,
+  spin_dir: 1,
+  flip_in: 8,
+  seed: 20261021,
+}

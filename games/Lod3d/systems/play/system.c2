@@ -1,0 +1,52 @@
+// play: the crowd made when it starts playing (98 kgirls, 14 crates); everyone's clip on; the camera round the crowd (left / right) and nearer or further (up / down); D tints the
+// levels of detail, L turns them off and on (/config's lod); the title counts how many are at each level (rp_lod)
+#import "replay"
+
+void crowd(rp_world *w) {                         // (a crowd: rows going away, each a little wider; a crate at each row's end)
+    int k = 0;
+    char p[96], c[400];
+    for (int row = 0; row <= 13; row++)
+        for (int col = -3; col <= 3; col++) {
+            k++;
+            double x = col * 1.8 + (row % 2) * 0.9, z = -row * 4.5;
+            snprintf(p, sizeof p, "/objects/view/crowd/girl%d", k);
+            snprintf(c, sizeof c, "{ transform3d: { x: %g, z: %g, ry: %g }, mesh: { value: '/assets/kgirl/kgirls01.fbx', texture: '/assets/kgirl/g01_texture.png' }, animator: { clip: 1, t: %g, loop: true } }",
+                     x, z, fmod(k * 0.7, 6.28), fmod(k * 7.919, 16.8));   // ("Take 001": each from its own moment)
+            rp_spawn(w, p, c);
+            if (col == 3) {
+                snprintf(p, sizeof p, "/objects/view/crowd/crate%d", row);
+                snprintf(c, sizeof c, "{ transform3d: { x: %g, y: 0.5, z: %g }, mesh: { value: '/assets/crate.glb' } }", x + 2, z);
+                rp_spawn(w, p, c);
+            }
+        }
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *cfg = rp_node_at(w, "/config");
+    if (!rp_node_at(w, "/objects/view/crowd")) crowd(w);
+    double orbit = rp_num(s, "state.orbit"), dist = rp_num(s, "state.dist");
+    if (rp_key_down(w, "left", 0)) orbit -= dt * 0.6;
+    if (rp_key_down(w, "right", 0)) orbit += dt * 0.6;
+    if (rp_key_down(w, "up", 0)) dist = fmax(3, dist - dt * 6);
+    if (rp_key_down(w, "down", 0)) dist = fmin(40, dist + dt * 6);
+    rp_set_num(s, "state.orbit", orbit); rp_set_num(s, "state.dist", dist);
+    if (rp_key_pressed(w, "d", 0) && rp_bool(s, "state.lod_on")) rp_set_bool(cfg, "lod.debug", !rp_bool(cfg, "lod.debug"));
+    if (rp_key_pressed(w, "l", 0)) {
+        bool on = !rp_bool(s, "state.lod_on");
+        rp_set_bool(s, "state.lod_on", on);
+        if (on) rp_set_json(cfg, "lod", "{ distances: [6, 14, 28], cull: 60, debug: true }"); else rp_unset(cfg, "lod");
+    }
+    char b[160];
+    snprintf(b, sizeof b, "[%g, %g, %g]", sin(orbit) * dist, 2 + dist * 0.15, cos(orbit) * dist);
+    rp_set_json(rp_node_at(w, "/objects/view"), "camera3d.eye", b);
+    rp_node *ns[256];
+    int n = rp_select(w, "/objects/view/crowd/girl*", ns, 256), per[5] = { 0 };
+    for (int i = 0; i < n; i++) {
+        rp_set_num(ns[i], "animator.t", rp_num(ns[i], "animator.t") + dt);
+        int l = rp_lod(w, ns[i]);
+        per[l < 0 ? 0 : l > 4 ? 4 : l]++;
+    }
+    if (rp_bool(s, "state.lod_on")) snprintf(b, sizeof b, "level 0: %d   1: %d   2: %d   3: %d   culled: %d", per[0], per[1], per[2], per[3], per[4]);
+    else snprintf(b, sizeof b, "levels of detail off");
+    rp_set_str(rp_node_at(w, "/objects/title"), "text.value", b);
+}

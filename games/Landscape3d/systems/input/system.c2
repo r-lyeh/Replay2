@@ -1,0 +1,13 @@
+// input: which keys are held (data: saved, rewound, replayed); Space: ten more crates
+#import "replay"
+
+void on_key(rp_world *w, const char *key, bool down, int player) {
+    rp_node *in = rp_node_at(w, "/data/input");
+    if (strchr(key, '.')) {}   // ("." can't be in a field's name: not kept)
+    else if (down) rp_set_bool(in, f"held.{key}".data(), true);
+    else rp_unset(in, f"held.{key}".data());
+    if (down && !strcmp(key, "space")) {
+        rp_node *st = rp_node_at(w, "/data/state");
+        rp_set_num(st, "state.want", rp_num(st, "state.want") + 10);
+    }
+}

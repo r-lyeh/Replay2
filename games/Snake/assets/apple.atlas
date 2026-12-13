@@ -1,0 +1,2 @@
+// the apple: two frames (big, small), its anim component plays them (objects/apple/anim.json5)
+{ image: "/assets/apple.png", frames: [{ name: "big", x: 0, y: 0, w: 16, h: 16 }, { name: "small", x: 16, y: 0, w: 16, h: 16 }] }

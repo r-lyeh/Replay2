@@ -1,0 +1,19 @@
+// turn: the shapes about y (the wireframes the other way), and the camera round them (left / right)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *in = rp_node_at(w, "/data/input");
+    double t = rp_num(st, "state.t") + dt, orbit = rp_num(st, "state.orbit");
+    if (rp_bool(in, "held.left")) orbit -= dt;
+    if (rp_bool(in, "held.right")) orbit += dt;
+    rp_set_num(st, "state.t", t);
+    rp_set_num(st, "state.orbit", orbit);
+    rp_node *nodes[64];
+    int n = rp_select(w, "/objects/view/solid_*", nodes, 64);
+    for (int i = 0; i < n; i++) rp_set_num(nodes[i], "transform3d.ry", t * 0.5);
+    n = rp_select(w, "/objects/view/wire_*", nodes, 64);
+    for (int i = 0; i < n; i++) rp_set_num(nodes[i], "transform3d.ry", -t * 0.5);
+    rp_node *view = rp_node_at(w, "/objects/view");
+    rp_set_num(view, "camera3d.eye[0]", sin(orbit) * 10);
+    rp_set_num(view, "camera3d.eye[2]", cos(orbit) * 10);
+}

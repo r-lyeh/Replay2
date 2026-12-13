@@ -1,0 +1,42 @@
+// level: a round. When it starts (and again after a win), the map's changes are put back (the gems the last
+// round took), the gems are counted on its items layer and the door is taken off it until they're all taken.
+// The map's cells are changed with rp_set_tile: the changes are the map node's `tiles` component, so they save,
+// rewind and replay like any other part of the world.
+#import "replay"
+
+static void start(rp_world *w, rp_node *s, rp_node *rules, rp_node *map) {
+    rp_unset(map, "tiles");                                // (the file's cells again)
+    int cw, ch, tile, n = 0;
+    rp_map_size(map, &cw, &ch, &tile);
+    long long gem = rp_int(rules, "level.gem"), door = rp_int(rules, "level.door");
+    for (int y = 0; y < ch; y++)
+        for (int x = 0; x < cw; x++) {
+            int t = rp_tile(map, "items", x, y);
+            if (t == gem) n++;
+            else if (t == door) {                          // (shut: not there until the gems are)
+                rp_set_int(s, "round.door[0]", x); rp_set_int(s, "round.door[1]", y);
+                rp_set_tile(map, "items", x, y, -1);
+            }
+        }
+    double sx, sy;
+    rp_map_point(map, (int)rp_int(rules, "level.start[0]"), (int)rp_int(rules, "level.start[1]"), &sx, &sy);
+    rp_set_num(s, "round.x", sx); rp_set_num(s, "round.y", sy);
+    rp_set_num(s, "round.vx", 0); rp_set_num(s, "round.vy", 0);
+    rp_set_int(s, "round.gems", 0); rp_set_int(s, "round.total", n);
+    rp_set_bool(s, "round.won", false); rp_set_num(s, "round.time", 0);
+    rp_set_bool(s, "round.started", true);
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *rules = rp_node_at(w, "/data/rules"), *map = rp_node_at(w, "/objects/level");
+    if (!s || !rules || !map) return;
+    double again = rp_has(rules, "level.restart_after") ? rp_num(rules, "level.restart_after") : 5;
+    double t = rp_num(s, "round.time");
+    bool won = rp_bool(s, "round.won");
+    if (!rp_bool(s, "round.started") || (won && (t > again || (t > 1 && rp_pressed(w, "again", 0))))) { start(w, s, rules, map); return; }
+    long long dx = rp_int(s, "round.door[0]"), dy = rp_int(s, "round.door[1]");
+    if (!won && dx >= 0 && rp_int(s, "round.gems") >= rp_int(s, "round.total") && rp_tile(map, "items", (int)dx, (int)dy) < 0) {
+        rp_set_tile(map, "items", (int)dx, (int)dy, (int)rp_int(rules, "level.door"));   // (all taken: the door)
+        rp_sound(w, "coin", 0.6);
+    }
+}

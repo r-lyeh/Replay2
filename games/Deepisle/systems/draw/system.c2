@@ -1,0 +1,62 @@
+// draw: the camera on the hero (inside the map, the HUD's bar above it), the hero's and the monsters' looks (a step,
+// a flash, a bob), and the HUD
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *rl = rp_node_at(w, "/data/rules"), *s = rp_node_at(w, "/data/state"), *hero = rp_node_at(w, "/entities/world/hero");
+    if (!rl || !s || !hero) return;
+    char p[96];
+    snprintf(p, sizeof p, "/entities/world/levels/%s", rp_str(s, "state.level"));
+    rp_node *L = rp_node_at(w, p);
+    double VW = rp_num(rl, "rules.view.w"), VH = rp_num(rl, "rules.view.h"), TS = rp_num(rl, "rules.tile"), t = rp_num(s, "state.t");
+    double mw = rp_num(L, "level.w") * TS, mh = rp_num(L, "level.h") * TS, px = rp_num(hero, "transform.x"), py = rp_num(hero, "transform.y");
+    double cx = mw <= VW ? mw / 2 : fmax(VW / 2, fmin(mw - VW / 2, px));
+    double cy = mh <= VH - 20 ? mh / 2 - 10 : fmax(VH / 2 - 20, fmin(mh - VH / 2, py));
+    rp_node *world = rp_node_at(w, "/entities/world");
+    rp_set_num(world, "transform.x", -floor(cx)); rp_set_num(world, "transform.y", -floor(cy));
+    bool dead = !strcmp(rp_str(s, "state.mode"), "dead");
+    rp_set_bool(hero, "hidden.on", dead);
+    rp_set_num(hero, "transform.sx", rp_num(s, "state.p.face"));
+    rp_set_str(hero, "image.frame", ((int)floor(rp_num(s, "state.p.step") * 6)) % 2 == 1 ? "hero2" : "hero");
+    rp_set_num(hero, "image.color[3]", rp_num(s, "state.p.hurt") > 0 && ((int)floor(t * 20)) % 2 == 0 ? 90 : 255);
+    rp_node *ns[256];
+    int n = rp_children(w, L, ns, 256);
+    for (int i = 0; i < n; i++) {
+        if (rp_has(ns[i], "mon")) {
+            bool fl = rp_num(ns[i], "mon.flash") > 0;
+            rp_set_num(ns[i], "image.color[1]", fl ? 110 : 255); rp_set_num(ns[i], "image.color[2]", fl ? 110 : 255);
+            rp_set_num(ns[i], "transform.sx", px < rp_num(ns[i], "transform.x") ? -1 : 1);
+        }
+    }
+    char b[160];
+    for (int i = 1; i <= 10; i++) {
+        snprintf(p, sizeof p, "/objects/hud/heart%02d", i);
+        rp_node *h = rp_node_at(w, p);
+        rp_set_bool(h, "hidden.on", i > rp_int(s, "state.p.max"));
+        rp_set_str(h, "image.frame", i <= rp_int(s, "state.p.hp") ? "heart" : "heart_empty");
+    }
+    const char *wn = rp_str(s, "state.p.weapon.name");
+    rp_set_str(rp_node_at(w, "/objects/hud/weapon"), "image.frame", wn);
+    if (rp_has(s, "state.p.weapon.dur")) snprintf(b, sizeof b, "%s %d/%d", wn, (int)rp_int(s, "state.p.weapon.dur"), (int)rp_int(s, "state.p.weapon.max"));
+    else snprintf(b, sizeof b, "fists");
+    rp_set_str(rp_node_at(w, "/objects/hud/wtext"), "text.value", b);
+    snprintf(b, sizeof b, "GOLD %d", (int)rp_int(s, "state.p.gold"));
+    rp_set_str(rp_node_at(w, "/objects/hud/gold"), "text.value", b);
+    snprintf(b, sizeof b, "MONSTERS %d/%d", (int)rp_int(s, "state.left"), (int)rp_int(s, "state.total"));
+    rp_set_str(rp_node_at(w, "/objects/hud/left"), "text.value", b);
+    rp_set_str(rp_node_at(w, "/objects/hud/where"), "text.value", rp_str(L, "level.name"));
+    rp_set_str(rp_node_at(w, "/objects/hud/hint"), "text.value", rp_str(s, "state.hint"));
+    rp_set_str(rp_node_at(w, "/objects/hud/msg"), "text.value", rp_num(s, "state.msg_t") > 0 ? rp_str(s, "state.msg") : "");
+    rp_node *banner = rp_node_at(w, "/objects/hud/banner"), *sub = rp_node_at(w, "/objects/hud/sub");
+    const char *mode = rp_str(s, "state.mode");
+    if (!strcmp(mode, "won")) {
+        double wt = rp_num(s, "state.won_t");
+        rp_set_str(banner, "text.value", "THE ISLE IS AT PEACE");
+        snprintf(b, sizeof b, "%d monsters, %d gold, in %d:%02d.   R: a new island", (int)rp_int(s, "state.total"), (int)rp_int(s, "state.p.gold"), (int)(wt / 60), (int)fmod(wt, 60));
+        rp_set_str(sub, "text.value", b);
+    } else if (dead) {
+        rp_set_str(banner, "text.value", "YOU DIED");
+        snprintf(b, sizeof b, "%d of %d monsters slain.   R: a new island", (int)rp_int(s, "state.p.kills"), (int)rp_int(s, "state.total"));
+        rp_set_str(sub, "text.value", b);
+    } else { rp_set_str(banner, "text.value", ""); rp_set_str(sub, "text.value", ""); }
+}

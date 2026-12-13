@@ -1,0 +1,26 @@
+// talk: near the fairy, the talk button starts a conversation (her .dialog: rp_dialog_*, its state /data/state's
+// talk). The button goes on (or shows all of a line being typed); up / down choose an answer
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *rl = rp_node_at(w, "/data/rules"), *f = rp_node_at(w, "/objects/fairy");
+    if (!st || !rl || !f) return;
+    const char *file = rp_str(rl, "room.dialog");
+    double reach = rp_num(rl, "room.reach");
+    bool near = fabs(rp_num(f, "transform.x") - rp_num(st, "walk.x")) < reach && fabs(rp_num(f, "transform.y") - rp_num(st, "walk.y")) < reach;
+    rp_set_bool(st, "talk.near", near);
+    bool go = rp_pressed(w, "talk", 1);
+    if (!rp_bool(st, "talk.on")) {
+        if (near && go) { rp_set_bool(st, "talk.on", true); rp_dialog_begin(file, st, "talk"); }
+        return;
+    }
+    rp_dialog_update(file, st, "talk", dt, rp_num(rl, "room.cps"));
+    int nc = rp_dialog_choices(file, st, "talk");
+    if (nc > 0 && !rp_dialog_typing(file, st, "talk")) {
+        int pick = rp_int(st, "talk.pick");
+        if (rp_pressed(w, "up", 1)) pick = (pick - 2 + nc) % nc + 1;
+        if (rp_pressed(w, "down", 1)) pick = pick % nc + 1;
+        rp_set_int(st, "talk.pick", pick);
+    }
+    if (go && !rp_dialog_advance(file, st, "talk")) rp_set_bool(st, "talk.on", false);
+}

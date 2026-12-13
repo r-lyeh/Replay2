@@ -1,0 +1,9 @@
+// title: Escape toggles the title's text (Replay's on_key)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    if (!rp_key_pressed(w, "escape", 0)) return;
+    rp_node *t = rp_node_at(w, "/objects/title");
+    bool esc = !strcmp(rp_str(t, "text.value"), "ESC!");
+    rp_set_str(t, "text.value", esc ? "hello, tree world" : "ESC!");
+}

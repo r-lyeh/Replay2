@@ -1,0 +1,20 @@
+// spin: the camera round the scene (left / right), nearer or further (up / down), S the sun's shadows on and off; the
+// ship turns and bobs, the arm (skinned: its clip "bend") bends to 90 degrees and back
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *view = rp_node_at(w, "/objects/view");
+    double t = rp_num(s, "state.t") + dt, orbit = rp_num(s, "state.orbit"), dist = rp_num(s, "state.dist");
+    if (rp_key_down(w, "left", 0)) orbit -= dt * 1.5;
+    if (rp_key_down(w, "right", 0)) orbit += dt * 1.5;
+    if (rp_key_down(w, "up", 0)) dist = fmax(2.5, dist - dt * 3);
+    if (rp_key_down(w, "down", 0)) dist = fmin(14, dist + dt * 3);
+    if (rp_key_pressed(w, "s", 0)) rp_set_bool(view, "camera3d.shadows", !rp_bool(view, "camera3d.shadows"));
+    rp_set_num(s, "state.t", t); rp_set_num(s, "state.orbit", orbit); rp_set_num(s, "state.dist", dist);
+    rp_set_json(view, "camera3d.eye", f"[{sin(orbit) * dist}, {1 + dist * 0.3}, {cos(orbit) * dist}]".data());
+    rp_node *ship = rp_node_at(w, "/objects/view/ship");
+    rp_set_num(ship, "transform3d.ry", t * 0.8);
+    rp_set_num(ship, "transform3d.y", 1.2 + sin(t * 2) * 0.15);
+    double k = fmod(t, 2);
+    rp_set_num(rp_node_at(w, "/objects/view/arm"), "animator.t", k < 1 ? k : 2 - k);
+}

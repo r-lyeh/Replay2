@@ -1,0 +1,20 @@
+// shots: fly straight (wrapping), and go when their life runs out or they hit a rock (/data/state's spent)
+#import "replay"
+#import "space"
+
+struct transform { double x, y; };
+struct vel { double x, y; };
+
+const char *requires(void) { return "shot transform vel"; }
+
+void run(rp_world *w, rp_node *n, double dt) {
+    rp_node *rules = rp_node_at(w, "/data/rules"), *state = rp_node_at(w, "/data/state");
+    transform *x = rp_get(n, transform);
+    vel *v = rp_get(n, vel);
+    x->x += v->x * dt; x->y += v->y * dt;
+    space_wrap(&x->x, &x->y, rp_num(rules, "arena.w"), rp_num(rules, "arena.h"));
+    double life = rp_num(n, "shot.life") - dt;
+    rp_set_num(n, "shot.life", life);
+    const char *path = rp_path(n);
+    if (life <= 0 || rp_bool(state, f"spent.{path}".data())) rp_remove(w, path);
+}

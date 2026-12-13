@@ -1,0 +1,7 @@
+{
+  left: ["left", "a", "pad left"],
+  right: ["right", "d", "pad right"],
+  up: ["up", "w", "pad up"],
+  down: ["down", "s", "pad down"],
+  talk: ["space", "return", "e", "pad a"],
+}

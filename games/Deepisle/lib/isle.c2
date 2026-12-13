@@ -1,0 +1,32 @@
+// isle: what Deepisle's systems share: the random stream (Park-Miller, in /data/state: it saves and rewinds), the
+// solid tiles (the rules' lists), a map's cells read from its rows
+#import "replay"
+
+[[export]] double isle_rng(rp_node *s, const char *field) {
+    double seed = fmod(rp_num(s, field) * 16807, 2147483647);
+    rp_set_num(s, field, seed);
+    return seed / 2147483647;
+}
+[[export]] int isle_ri(rp_node *s, const char *field, int a, int b) { return a + (int)floor(isle_rng(s, field) * (b - a + 1)); }
+[[export]] void isle_solids(rp_node *rl, bool *g, bool *d) {   // (256 each)
+    for (int i = 0; i < 256; i++) { g[i] = false; d[i] = false; }
+    char k[48];
+    for (int i = 0; i < rp_count(rl, "rules.solid_ground"); i++) { snprintf(k, sizeof k, "rules.solid_ground[%d]", i); int t = (int)rp_int(rl, k); if (t >= 0 && t < 256) g[t] = true; }
+    for (int i = 0; i < rp_count(rl, "rules.solid_decor"); i++) { snprintf(k, sizeof k, "rules.solid_decor[%d]", i); int t = (int)rp_int(rl, k); if (t >= 0 && t < 256) d[t] = true; }
+}
+int isle_hex(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+// a node's rows (field: a list of strings) -> cells (-1 none), W x H at most -> the rows' count
+[[export]] int isle_cells(rp_node *n, const char *field, int *out, int W, int H) {
+    char k[96];
+    int rows = rp_count(n, field);
+    for (int i = 0; i < W * H; i++) out[i] = -1;
+    for (int y = 0; y < rows && y < H; y++) {
+        snprintf(k, sizeof k, "%s[%d]", field, y);
+        const char *r = rp_str(n, k);
+        for (int x = 0; x < W && r[x * 2] && r[x * 2 + 1]; x++) {
+            int a = isle_hex(r[x * 2]), b = isle_hex(r[x * 2 + 1]);
+            out[y * W + x] = a < 0 || b < 0 ? -1 : a * 16 + b;
+        }
+    }
+    return rows;
+}

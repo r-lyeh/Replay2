@@ -1,0 +1,441 @@
+// play: the world made (at the start, and on R: an island by the terrain generator, a dungeon level by the dungeon
+// generator: rp_generate), then walking, fighting, looting, stairs. A level is a node under /entities/world/levels
+// (hidden unless you're there): its `map` children (ground, decor) and its monsters and things as nodes, so all of it
+// saves, rewinds, and is drawn as it is
+#import "replay"
+#import "isle"
+
+enum { MAXW = 72, MAXH = 48 };
+int G[MAXW * MAXH], D[MAXW * MAXH], LW, LH;        // (the level being made, or walked: its cells)
+bool SG[256], SD[256];
+bool solid_cell(int x, int y) {
+    if (x < 0 || y < 0 || x >= LW || y >= LH) return true;
+    int g = G[y * MAXW + x], d = D[y * MAXW + x];
+    return g < 0 || SG[g] || (d >= 0 && SD[d]);
+}
+void load_level(rp_world *w, const char *id) {     // (its map's cells, from its rows)
+    char p[96];
+    snprintf(p, sizeof p, "/entities/world/levels/%s", id);
+    rp_node *L = rp_node_at(w, p);
+    LW = (int)rp_int(L, "level.w"); LH = (int)rp_int(L, "level.h");
+    snprintf(p, sizeof p, "/entities/world/levels/%s/ground", id);
+    isle_cells(rp_node_at(w, p), "map.rows", G, MAXW, MAXH);
+    snprintf(p, sizeof p, "/entities/world/levels/%s/decor", id);
+    isle_cells(rp_node_at(w, p), "map.rows", D, MAXW, MAXH);
+}
+const double TS = 16, HALF = 5;
+bool blocked(double x, double y) {
+    double c[4][2] = { { -HALF, -HALF }, { HALF, -HALF }, { -HALF, HALF }, { HALF, HALF } };
+    for (int i = 0; i < 4; i++) if (solid_cell((int)floor((x + c[i][0]) / TS), (int)floor((y + c[i][1]) / TS))) return true;
+    return false;
+}
+void move(rp_node *n, double dx, double dy) {     // along each axis, as far as the walls allow
+    double x = rp_num(n, "transform.x"), y = rp_num(n, "transform.y");
+    if (dx != 0 && !blocked(x + dx, y)) x += dx;
+    if (dy != 0 && !blocked(x, y + dy)) y += dy;
+    rp_set_num(n, "transform.x", x); rp_set_num(n, "transform.y", y);
+}
+char J[16384];                                     // (JSON5 being written)
+const char *weapon_json(rp_node *rl, rp_node *s, const char *rng, const char *name, bool worn) {   // a weapon, new or worn
+    static char out[160];
+    char k[64];
+    snprintf(k, sizeof k, "rules.weapons.%s.dur", name);
+    double dmg = rp_num(rl, (snprintf(out, sizeof out, "rules.weapons.%s.dmg", name), out));
+    if (!rp_has(rl, k)) { snprintf(out, sizeof out, "{ name: '%s', dmg: %g }", name, dmg); return out; }
+    double max = rp_num(rl, k), dur = worn ? fmax(3, floor(max * (0.3 + 0.4 * isle_rng(s, rng)))) : max;
+    snprintf(out, sizeof out, "{ name: '%s', dmg: %g, dur: %g, max: %g }", name, dmg, dur, max);
+    return out;
+}
+const char *pick(rp_node *rl, rp_node *s, const char *rng, const char *list) {   // (a random string of the rules' list)
+    char k[64];
+    snprintf(k, sizeof k, "rules.%s", list);
+    int n = rp_count(rl, k);
+    snprintf(k, sizeof k, "rules.%s[%d]", list, isle_ri(s, rng, 1, n) - 1);
+    return rp_str(rl, k);
+}
+int nthing;
+void thing(rp_world *w, const char *lvl, double x, double y, const char *frame, const char *data) {   // something to see on a level
+    char p[96], c[1024];
+    snprintf(p, sizeof p, "/entities/world/levels/%s/t%03d", lvl, ++nthing);
+    snprintf(c, sizeof c, "{ layer: 'things', transform: { x: %g, y: %g }, image: { value: '/assets/deepisle.atlas', frame: '%s', w: 16, h: 16, smooth: false }, thing: %s }", x, y, frame, data);
+    rp_spawn(w, p, c);
+}
+int nmon;
+void monster(rp_world *w, rp_node *rl, const char *lvl, const char *kind, double x, double y, double boost) {
+    char p[96], c[1024], k[64];
+    snprintf(k, sizeof k, "rules.monsters.%s.hp", kind);
+    double hp = floor(rp_num(rl, k) * boost + 0.5);
+    snprintf(k, sizeof k, "rules.monsters.%s.dmg", kind); double dmg = rp_num(rl, k);
+    snprintf(k, sizeof k, "rules.monsters.%s.speed", kind); double speed = rp_num(rl, k);
+    snprintf(k, sizeof k, "rules.monsters.%s.sight", kind); double sight = rp_num(rl, k);
+    snprintf(p, sizeof p, "/entities/world/levels/%s/m%03d", lvl, ++nmon);
+    snprintf(c, sizeof c, "{ layer: 'monsters', transform: { x: %g, y: %g }, image: { value: '/assets/deepisle.atlas', frame: '%s', w: 16, h: 16, smooth: false, color: [255, 255, 255, %d] }, mon: { kind: '%s', hp: %g, max: %g, dmg: %g, speed: %g, sight: %g, cool: 0, stun: 0, wx: 0, wy: 0, wt: 0, flash: 0, dead: false } }",
+             x, y, kind, !strcmp(kind, "ghost") ? 190 : 255, kind, hp, hp, dmg, speed, sight);
+    rp_spawn(w, p, c);
+}
+// a level: its node, its map (rows copied from what was generated, into its ground and decor), its name
+void level_node(rp_world *w, const char *id, const char *name, rp_node *gen) {
+    char p[96], c[300];
+    snprintf(p, sizeof p, "/entities/world/levels/%s", id);
+    snprintf(c, sizeof c, "{ hidden: true, level: { id: '%s', name: '%s', w: %d, h: %d } }", id, name, (int)rp_int(gen, "gen.w"), (int)rp_int(gen, "gen.h"));
+    rp_spawn(w, p, c);
+    const char *parts[2] = { "ground", "decor" };
+    for (int i = 0; i < 2; i++) {
+        snprintf(p, sizeof p, "/entities/world/levels/%s/%s", id, parts[i]);
+        snprintf(c, sizeof c, "{ layer: '%s', map: { tileset: '/assets/tiles.png', tile: 16 } }", parts[i]);
+        rp_node *m = rp_spawn(w, p, c);
+        snprintf(c, sizeof c, "gen.layers[%d].rows", i);
+        rp_copy(gen, c, m, "map.rows");
+    }
+    load_level(w, id);
+}
+double cx_(int c) { return c * TS + TS / 2; }
+int reach_x[MAXW * MAXH], reach_y[MAXW * MAXH], stack_[MAXW * MAXH * 4];
+bool seen_[MAXW * MAXH];
+int reachable(int sx, int sy) {                    // the cells walkable from (sx, sy) -> how many (reach_x, reach_y)
+    for (int i = 0; i < MAXW * MAXH; i++) seen_[i] = false;
+    int n = 0, top = 0;
+    stack_[top++] = sy * MAXW + sx;
+    while (top > 0) {
+        int k = stack_[--top], x = k % MAXW, y = k / MAXW;
+        if (x < 0 || y < 0 || x >= LW || y >= LH || seen_[k] || solid_cell(x, y)) continue;
+        seen_[k] = true;
+        reach_x[n] = x; reach_y[n] = y; n++;
+        if (top + 4 < MAXW * MAXH * 4) { stack_[top++] = k + 1; stack_[top++] = k - 1; stack_[top++] = k + MAXW; stack_[top++] = k - MAXW; }
+    }
+    return n;
+}
+bool make_island(rp_world *w, rp_node *rl, rp_node *s, rp_node *gen) {
+    for (int tries = 0; tries < 20; tries++) {     // (an island with enough land in one piece)
+        snprintf(J, sizeof J, "{ seed: %d, w: 64, h: 44, scale: 14, octaves: 4, island: true, water: 0.36, trees: 0.22, flowers: 0.06, dry: 0.15 }", isle_ri(s, "state.rng", 1, 999999));
+        rp_generate(w, "terrain", J, gen, "gen");
+        rp_remove(w, "/entities/world/levels/isle");
+        level_node(w, "isle", "The island", gen);
+        int cx = LW / 2, cy = LH / 2, stx = -1, sty = -1;
+        for (int r = 0; r <= 20 && stx < 0; r++)    // (the land nearest the middle)
+            for (int dy = -r; dy <= r && stx < 0; dy++) for (int dx = -r; dx <= r && stx < 0; dx++) if (!solid_cell(cx + dx, cy + dy)) { stx = cx + dx; sty = cy + dy; }
+        int n = stx >= 0 ? reachable(stx, sty) : 0;
+        if (n <= 500) continue;
+        rp_node *L = rp_node_at(w, "/entities/world/levels/isle");
+        snprintf(J, sizeof J, "[%d, %d]", stx, sty);
+        rp_set_json(L, "level.start", J);
+        int tx[8] = { stx }, ty[8] = { sty }, nt = 1;
+        for (int i = 0; i < rp_count(rl, "rules.depths"); i++) {   // a stair down to each dungeon, far from the start and each other
+            int best = 0; double bd = -1;
+            for (int c = 0; c < n; c++) {
+                double d = 1e30;
+                for (int t = 0; t < nt; t++) d = fmin(d, pow(reach_x[c] - tx[t], 2) + pow(reach_y[c] - ty[t], 2));
+                if (d > bd) { bd = d; best = c; }
+            }
+            tx[nt] = reach_x[best]; ty[nt] = reach_y[best]; nt++;
+            snprintf(J, sizeof J, "{ kind: 'stairs', down: true, to: 'd%d-1' }", i + 1);
+            thing(w, "isle", cx_(reach_x[best]), cx_(reach_y[best]), "stairs_down", J);
+        }
+        int off[4][2] = { { 2, 0 }, { -2, 0 }, { 0, 2 }, { 0, -2 } };
+        for (int i = 0; i < 4; i++)                // (bones near the start: a dagger in them)
+            if (!solid_cell(stx + off[i][0], sty + off[i][1])) {
+                snprintf(J, sizeof J, "{ kind: 'bones', searched: false, loot: %s }", weapon_json(rl, s, "state.rng", "dagger", true));
+                thing(w, "isle", cx_(stx + off[i][0]), cx_(sty + off[i][1]), "bones", J);
+                break;
+            }
+        return true;
+    }
+    return false;
+}
+int make_level(rp_world *w, rp_node *rl, rp_node *s, rp_node *gen, int d, int depth, int deepest) {   // -> its monsters
+    char k[64], id[32], name[64];
+    snprintf(k, sizeof k, "rules.themes[%d]", d - 1);
+    snprintf(J, sizeof J, "{ seed: %d, w: %d, h: %d, rooms: %d, room_min: 4, room_max: 8, loops: 0.3, theme: '%s', torches: 0.15, clutter: 0.06 }",
+             isle_ri(s, "state.rng", 1, 999999), 40 + depth * 4, 28 + depth * 2, 6 + depth * 2, rp_str(rl, k));
+    rp_generate(w, "dungeon", J, gen, "gen");
+    snprintf(id, sizeof id, "d%d-%d", d, depth);
+    snprintf(name, sizeof name, "Dungeon %d, depth %d", d, depth);
+    level_node(w, id, name, gen);
+    int nr = rp_count(gen, "gen.rooms");
+    int rx[80], ry[80], rw[80], rh[80], rcx[80], rcy[80];
+    for (int i = 0; i < nr && i < 80; i++) {
+        snprintf(k, sizeof k, "gen.rooms[%d].x", i); rx[i] = (int)rp_int(gen, k);
+        snprintf(k, sizeof k, "gen.rooms[%d].y", i); ry[i] = (int)rp_int(gen, k);
+        snprintf(k, sizeof k, "gen.rooms[%d].w", i); rw[i] = (int)rp_int(gen, k);
+        snprintf(k, sizeof k, "gen.rooms[%d].h", i); rh[i] = (int)rp_int(gen, k);
+        snprintf(k, sizeof k, "gen.rooms[%d].cx", i); rcx[i] = (int)rp_int(gen, k);
+        snprintf(k, sizeof k, "gen.rooms[%d].cy", i); rcy[i] = (int)rp_int(gen, k);
+    }
+    if (nr > 80) nr = 80;
+    if (depth == 1) snprintf(J, sizeof J, "{ kind: 'stairs', up: true, to: 'isle' }");
+    else snprintf(J, sizeof J, "{ kind: 'stairs', up: true, to: 'd%d-%d' }", d, depth - 1);
+    thing(w, id, cx_(rcx[0]), cx_(rcy[0]), "stairs_up", J);
+    int far = -1; double fd = -1;
+    for (int i = 1; i < nr; i++) { double dd = pow(rcx[i] - rcx[0], 2) + pow(rcy[i] - rcy[0], 2); if (dd > fd) { far = i; fd = dd; } }
+    if (depth < deepest && far >= 0) {
+        snprintf(J, sizeof J, "{ kind: 'stairs', down: true, to: 'd%d-%d' }", d, depth + 1);
+        thing(w, id, cx_(rcx[far]), cx_(rcy[far]), "stairs_down", J);
+    }
+    double boost = 1 + 0.25 * (d - 1);
+    int made = 0;
+    snprintf(k, sizeof k, "kinds[%d]", depth - 1);
+    for (int m = 0; m < 2 + depth * 2 + nr / 2; m++) {   // monsters: anywhere but the room you arrive in
+        int r = isle_ri(s, "state.rng", 2, nr > 2 ? nr : 2) - 1;
+        if (r >= nr) r = 0;
+        for (int t = 0; t < 20; t++) {
+            int x = isle_ri(s, "state.rng", rx[r], rx[r] + rw[r] - 1), y = isle_ri(s, "state.rng", ry[r], ry[r] + rh[r] - 1);
+            if (!solid_cell(x, y) && !(x == rcx[r] && y == rcy[r])) { monster(w, rl, id, pick(rl, s, "state.rng", k), cx_(x), cx_(y), boost); made++; break; }
+        }
+    }
+    for (int c = 0; c < 1 + depth / 2 + (depth == deepest ? 1 : 0); c++) {   // chests (more at the bottom)
+        int r = isle_ri(s, "state.rng", 2, nr > 2 ? nr : 2) - 1;
+        if (r >= nr) r = 0;
+        for (int t = 0; t < 20; t++) {
+            int x = isle_ri(s, "state.rng", rx[r], rx[r] + rw[r] - 1), y = isle_ri(s, "state.rng", ry[r], ry[r] + rh[r] - 1);
+            if (!solid_cell(x, y) && !(x == rcx[r] && y == rcy[r])) { thing(w, id, cx_(x), cx_(y), "chest", "{ kind: 'chest', open: false }"); break; }
+        }
+    }
+    int nb = isle_ri(s, "state.rng", 1, 2);
+    for (int b = 0; b < nb; b++) {                // the bones of those who came before (some armed)
+        int r = isle_ri(s, "state.rng", 1, nr) - 1;
+        for (int t = 0; t < 20; t++) {
+            int x = isle_ri(s, "state.rng", rx[r], rx[r] + rw[r] - 1), y = isle_ri(s, "state.rng", ry[r], ry[r] + rh[r] - 1);
+            if (!solid_cell(x, y) && !(x == rcx[r] && y == rcy[r])) {
+                char tk[32];
+                snprintf(tk, sizeof tk, "tiers[%d]", depth - 1);
+                if (isle_rng(s, "state.rng") < 0.6) snprintf(J, sizeof J, "{ kind: 'bones', searched: false, loot: %s }", weapon_json(rl, s, "state.rng", pick(rl, s, "state.rng", tk), true));
+                else snprintf(J, sizeof J, "{ kind: 'bones', searched: false }");
+                thing(w, id, cx_(x), cx_(y), "bones", J);
+                break;
+            }
+        }
+    }
+    return made;
+}
+void say(rp_node *s, const char *text, double secs) { rp_set_str(s, "state.msg", text); rp_set_num(s, "state.msg_t", secs); }
+void new_game(rp_world *w, rp_node *rl, rp_node *s, double seed) {
+    rp_remove(w, "/entities/world");
+    rp_spawn(w, "/entities/world", "{ transform: { x: 0, y: 0 } }");
+    double sd = fmod(seed, 2147483647);
+    if (sd <= 0) sd += 2147483646;
+    rp_set_json(s, "state", "{}");
+    rp_set_num(s, "state.seed", seed); rp_set_num(s, "state.rng", sd);
+    nthing = 0; nmon = 0;
+    rp_node *gen = rp_spawn(w, "/entities/gen", "{}");
+    make_island(w, rl, s, gen);
+    int total = 0;
+    for (int d = 1; d <= rp_count(rl, "rules.depths"); d++) {
+        char k[48];
+        snprintf(k, sizeof k, "rules.depths[%d]", d - 1);
+        int deepest = (int)rp_int(rl, k);
+        for (int depth = 1; depth <= deepest; depth++) total += make_level(w, rl, s, gen, d, depth, deepest);
+    }
+    rp_remove(w, "/entities/gen");
+    rp_node *isle = rp_node_at(w, "/entities/world/levels/isle");
+    double px = cx_((int)rp_int(isle, "level.start[0]")), py = cx_((int)rp_int(isle, "level.start[1]"));
+    snprintf(J, sizeof J, "{ layer: 'player', transform: { x: %g, y: %g }, image: { value: '/assets/deepisle.atlas', frame: 'hero', w: 16, h: 16, smooth: false, color: [255, 255, 255, 255] } }", px, py);
+    rp_spawn(w, "/entities/world/hero", J);
+    snprintf(J, sizeof J, "{ seed: %g, rng: %g, t: 0, mode: 'play', level: 'isle', left: %d, total: %d, msg: 'Find the stairs. Clear every dungeon.', msg_t: 5, hint: '', won_t: 0, lock: '', next_seed: 0, "
+             "p: { hp: %g, max: %g, weapon: %s, gold: 0, kills: 0, cool: 0, hurt: 0, face: 1, step: 0 } }",
+             seed, rp_num(s, "state.rng"), total, total, rp_num(rl, "rules.hero.hp"), rp_num(rl, "rules.hero.hp"), weapon_json(rl, s, "state.rng", "fists", false));
+    rp_set_json(s, "state", J);
+    rp_set_bool(isle, "hidden.on", false);
+}
+const char *level_path(rp_node *s) { static char p[96]; snprintf(p, sizeof p, "/entities/world/levels/%s", rp_str(s, "state.level")); return p; }
+void go_to(rp_world *w, rp_node *s, const char *to, const char *from) {   // down or up the stairs: onto the stair that leads back
+    char p[96];
+    snprintf(p, sizeof p, "/entities/world/levels/%s", to);
+    rp_node *L = rp_node_at(w, p), *was = rp_node_at(w, level_path(s)), *hero = rp_node_at(w, "/entities/world/hero");
+    if (!L) return;
+    rp_set_bool(was, "hidden.on", true);
+    rp_set_bool(L, "hidden.on", false);
+    rp_set_str(s, "state.level", to);
+    load_level(w, to);
+    rp_node *ts[256];
+    int n = rp_children(w, L, ts, 256);
+    for (int i = 0; i < n; i++)
+        if (!strcmp(rp_str(ts[i], "thing.kind"), "stairs") && !strcmp(rp_str(ts[i], "thing.to"), from)) {
+            rp_set_num(hero, "transform.x", rp_num(ts[i], "transform.x")); rp_set_num(hero, "transform.y", rp_num(ts[i], "transform.y"));
+            rp_set_str(s, "state.lock", rp_path(ts[i]));
+        }
+    say(s, rp_str(L, "level.name"), 2);
+}
+void drop(rp_world *w, rp_node *s, double x, double y, const char *frame, const char *data) {   // something on the ground, beside (x, y)
+    double off[4][2] = { { 0, 12 }, { 12, 0 }, { -12, 0 }, { 0, -12 } }, ox = 0, oy = 0;
+    for (int i = 0; i < 4; i++) if (!blocked(x + off[i][0], y + off[i][1])) { ox = off[i][0]; oy = off[i][1]; break; }
+    char lvl[32];
+    snprintf(lvl, sizeof lvl, "%s", rp_str(s, "state.level"));
+    nthing = 900 + (int)rp_int(s, "state.drops");   // (drops: numbered on from the made ones)
+    rp_set_int(s, "state.drops", rp_int(s, "state.drops") + 1);
+    thing(w, lvl, x + ox, y + oy, frame, data);
+}
+void hit(rp_world *w, rp_node *rl, rp_node *s, rp_node *m) {   // the hero's weapon on monster m
+    rp_node *hero = rp_node_at(w, "/entities/world/hero");
+    rp_set_num(m, "mon.hp", rp_num(m, "mon.hp") - rp_num(s, "state.p.weapon.dmg"));
+    rp_set_num(m, "mon.flash", 0.15); rp_set_num(m, "mon.stun", 0.3);
+    double dx = rp_num(m, "transform.x") - rp_num(hero, "transform.x"), dy = rp_num(m, "transform.y") - rp_num(hero, "transform.y");
+    double d = fmax(1, hypot(dx, dy));
+    move(m, dx / d * 10, dy / d * 10);             // (knocked back)
+    if (rp_has(s, "state.p.weapon.dur")) {
+        double dur = rp_num(s, "state.p.weapon.dur") - 1;
+        rp_set_num(s, "state.p.weapon.dur", dur);
+        if (dur <= 0) {
+            char t[64];
+            snprintf(t, sizeof t, "Your %s breaks!", rp_str(s, "state.p.weapon.name"));
+            say(s, t, 2.5);
+            rp_set_json(s, "state.p.weapon", weapon_json(rl, s, "state.rng", "fists", false));
+        }
+    }
+    if (rp_num(m, "mon.hp") <= 0) {
+        rp_set_bool(m, "mon.dead", true);
+        rp_set_bool(m, "hidden.on", true);
+        rp_set_int(s, "state.left", rp_int(s, "state.left") - 1);
+        rp_set_int(s, "state.p.kills", rp_int(s, "state.p.kills") + 1);
+        double r = isle_rng(s, "state.rng"), mx = rp_num(m, "transform.x"), my = rp_num(m, "transform.y");
+        char data[96];
+        if (r < 0.35) { snprintf(data, sizeof data, "{ kind: 'gold', n: %d }", isle_ri(s, "state.rng", 2, 8)); drop(w, s, mx, my, "gold", data); }
+        else if (r < 0.5) drop(w, s, mx, my, "potion", "{ kind: 'potion' }");
+        if (rp_int(s, "state.left") <= 0) { rp_set_str(s, "state.mode", "won"); rp_set_num(s, "state.won_t", rp_num(s, "state.t")); }
+    }
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *rl = rp_node_at(w, "/data/rules"), *s = rp_node_at(w, "/data/state");
+    if (!rl || !s) return;
+    isle_solids(rl, SG, SD);
+    if (!strcmp(rp_str(s, "state.mode"), "new")) {
+        double seed = rp_num(rl, "rules.seed") != 0 ? rp_num(rl, "rules.seed") : rp_num(s, "state.next_seed");
+        new_game(w, rl, s, seed);
+    }
+    rp_node *hero = rp_node_at(w, "/entities/world/hero");
+    if (!hero) return;
+    rp_set_num(s, "state.t", rp_num(s, "state.t") + dt);
+    rp_set_num(s, "state.msg_t", fmax(0, rp_num(s, "state.msg_t") - dt));
+    if (strcmp(rp_str(s, "state.mode"), "play")) { // won / dead: R, a new island
+        if (rp_key_pressed(w, "r", 0) || rp_key_pressed(w, "pad start", 0)) {
+            char j[64];
+            snprintf(j, sizeof j, "{ mode: 'new', next_seed: %d }", (int)floor(isle_rng(s, "state.rng") * 999999) + 1);
+            rp_set_json(s, "state", j);
+        }
+        return;
+    }
+    rp_node *L = rp_node_at(w, level_path(s));
+    load_level(w, rp_str(s, "state.level"));
+    double mx = rp_axis(w, "left", "right", 1), my = rp_axis(w, "up", "down", 1);
+    double len = hypot(mx, my);
+    if (len > 0) {
+        double sp = rp_num(rl, "rules.hero.speed") * dt / fmax(1, len);
+        move(hero, mx * sp, my * sp);
+        if (mx != 0) rp_set_num(s, "state.p.face", mx > 0 ? 1 : -1);
+        rp_set_num(s, "state.p.step", rp_num(s, "state.p.step") + dt);
+    }
+    rp_set_num(s, "state.p.cool", fmax(0, rp_num(s, "state.p.cool") - dt));
+    rp_set_num(s, "state.p.hurt", fmax(0, rp_num(s, "state.p.hurt") - dt));
+    double px = rp_num(hero, "transform.x"), py = rp_num(hero, "transform.y");
+    rp_node *ns[256];
+    int n = rp_children(w, L, ns, 256);
+    for (int i = 0; i < n; i++) {                  // monsters: wander, chase what they see, bite what they touch; walked into: hit
+        rp_node *m = ns[i];
+        if (!rp_has(m, "mon") || rp_bool(m, "mon.dead")) continue;
+        double cool = fmax(0, rp_num(m, "mon.cool") - dt), stun = fmax(0, rp_num(m, "mon.stun") - dt);
+        rp_set_num(m, "mon.flash", fmax(0, rp_num(m, "mon.flash") - dt));
+        double x = rp_num(m, "transform.x"), y = rp_num(m, "transform.y"), dx = px - x, dy = py - y, d = fmax(0.001, hypot(dx, dy));
+        double speed = rp_num(m, "mon.speed");
+        if (stun <= 0) {
+            if (d < rp_num(m, "mon.sight")) {
+                double jit = !strcmp(rp_str(m, "mon.kind"), "bat") ? (isle_rng(s, "state.rng") - 0.5) * 1.6 : 0;
+                move(m, (dx / d + jit) * speed * dt, (dy / d - jit) * speed * dt);
+            } else {
+                double wt = rp_num(m, "mon.wt") - dt;
+                if (wt <= 0) {
+                    wt = 1 + isle_rng(s, "state.rng") * 2;
+                    double a = isle_rng(s, "state.rng") * 6.283185307179586;
+                    rp_set_num(m, "mon.wx", cos(a)); rp_set_num(m, "mon.wy", sin(a));
+                }
+                rp_set_num(m, "mon.wt", wt);
+                move(m, rp_num(m, "mon.wx") * speed * 0.4 * dt, rp_num(m, "mon.wy") * speed * 0.4 * dt);
+            }
+        }
+        rp_set_num(m, "mon.cool", cool); rp_set_num(m, "mon.stun", stun);
+        if (d < 13) {
+            if (len > 0 && rp_num(s, "state.p.cool") <= 0 && (mx * dx + my * dy) < 0) {   // (walking into it: a hit)
+                rp_set_num(s, "state.p.cool", 0.35);
+                hit(w, rl, s, m);
+            } else if (cool <= 0 && stun <= 0 && rp_num(s, "state.p.hurt") <= 0) {           // (it bites)
+                rp_set_num(m, "mon.cool", 0.9); rp_set_num(s, "state.p.hurt", 0.8);
+                double hp = rp_num(s, "state.p.hp") - rp_num(m, "mon.dmg");
+                rp_set_num(s, "state.p.hp", hp);
+                move(hero, dx / d * 8, dy / d * 8);
+                if (hp <= 0) { rp_set_str(s, "state.mode", "dead"); say(s, "", 0); }
+            }
+        }
+    }
+    if (strcmp(rp_str(s, "state.mode"), "play")) return;
+    px = rp_num(hero, "transform.x"); py = rp_num(hero, "transform.y");
+    rp_set_str(s, "state.hint", "");
+    const char *on = "";
+    char onp[128] = "";
+    n = rp_children(w, L, ns, 256);
+    for (int i = 0; i < n; i++) {                  // chests (walked into), bones (walked over), things on the ground, stairs
+        rp_node *t = ns[i];
+        if (!rp_has(t, "thing") || rp_bool(t, "hidden.on")) continue;
+        const char *kind = rp_str(t, "thing.kind");
+        double ax = fabs(rp_num(t, "transform.x") - px), ay = fabs(rp_num(t, "transform.y") - py);
+        char msg[128];
+        if (!strcmp(kind, "chest") && !rp_bool(t, "thing.open") && ax < 13 && ay < 13) {
+            rp_set_bool(t, "thing.open", true);
+            rp_set_str(t, "image.frame", "chest_open");
+            int depth = 1;
+            const char *id = rp_str(s, "state.level");
+            if (strchr(id, '-')) depth = atoi(strchr(id, '-') + 1);
+            double r = isle_rng(s, "state.rng");
+            double tx = rp_num(t, "transform.x"), ty = rp_num(t, "transform.y");
+            if (r < 0.5) {
+                char tk[32];
+                snprintf(tk, sizeof tk, "tiers[%d]", depth - 1 < 2 ? depth - 1 : 2);
+                const char *wj = weapon_json(rl, s, "state.rng", pick(rl, s, "state.rng", tk), false);
+                char wn[32]; const char *q = strstr(wj, "name: '") + 7; int l = 0; while (q[l] != '\'' && l < 31) { wn[l] = q[l]; l++; } wn[l] = 0;
+                snprintf(J, sizeof J, "{ kind: 'weapon', weapon: %s }", wj);
+                drop(w, s, tx, ty, wn, J);
+                snprintf(msg, sizeof msg, "A chest: a %s", wn);
+            } else if (r < 0.75) { drop(w, s, tx, ty, "potion", "{ kind: 'potion' }"); snprintf(msg, sizeof msg, "A chest: a potion"); }
+            else { int g = isle_ri(s, "state.rng", 5, 15) * depth; snprintf(J, sizeof J, "{ kind: 'gold', n: %d }", g); drop(w, s, tx, ty, "gold", J); snprintf(msg, sizeof msg, "A chest: %d gold", g); }
+            say(s, msg, 2.5);
+        } else if (!strcmp(kind, "bones") && !rp_bool(t, "thing.searched") && ax < 10 && ay < 10) {
+            rp_set_bool(t, "thing.searched", true);
+            if (rp_has(t, "thing.loot.name")) {
+                snprintf(msg, sizeof msg, "Bones, and a %s in them", rp_str(t, "thing.loot.name"));
+                char wn[32]; snprintf(wn, sizeof wn, "%s", rp_str(t, "thing.loot.name"));
+                char lj[160]; snprintf(lj, sizeof lj, "{ name: '%s', dmg: %g, dur: %g, max: %g }", wn, rp_num(t, "thing.loot.dmg"), rp_num(t, "thing.loot.dur"), rp_num(t, "thing.loot.max"));
+                snprintf(J, sizeof J, "{ kind: 'weapon', weapon: %s }", lj);
+                drop(w, s, rp_num(t, "transform.x"), rp_num(t, "transform.y"), wn, J);
+                rp_unset(t, "thing.loot");
+                say(s, msg, 2.5);
+            } else say(s, "Just bones.", 2.5);
+        } else if (!strcmp(kind, "gold") && ax < 10 && ay < 10) {
+            int g = (int)rp_int(t, "thing.n");
+            rp_set_int(s, "state.p.gold", rp_int(s, "state.p.gold") + g);
+            rp_remove(w, rp_path(t));
+            snprintf(msg, sizeof msg, "+%d gold", g); say(s, msg, 1);
+        } else if (!strcmp(kind, "potion") && ax < 10 && ay < 10 && rp_num(s, "state.p.hp") < rp_num(s, "state.p.max")) {
+            rp_set_num(s, "state.p.hp", fmin(rp_num(s, "state.p.max"), rp_num(s, "state.p.hp") + 4));
+            rp_remove(w, rp_path(t));
+            say(s, "A potion: you feel better", 1.5);
+        } else if (!strcmp(kind, "weapon") && ax < 10 && ay < 10) {
+            bool fists = !strcmp(rp_str(s, "state.p.weapon.name"), "fists");
+            if (fists || rp_pressed(w, "act", 1)) {  // (bare-handed: at once; else E)
+                char nw[160], ow[160], nn[32], on2[32];
+                snprintf(nn, sizeof nn, "%s", rp_str(t, "thing.weapon.name"));
+                snprintf(nw, sizeof nw, "{ name: '%s', dmg: %g, dur: %g, max: %g }", nn, rp_num(t, "thing.weapon.dmg"), rp_num(t, "thing.weapon.dur"), rp_num(t, "thing.weapon.max"));
+                snprintf(on2, sizeof on2, "%s", rp_str(s, "state.p.weapon.name"));
+                snprintf(ow, sizeof ow, "{ name: '%s', dmg: %g, dur: %g, max: %g }", on2, rp_num(s, "state.p.weapon.dmg"), rp_num(s, "state.p.weapon.dur"), rp_num(s, "state.p.weapon.max"));
+                if (fists) rp_remove(w, rp_path(t));
+                else { snprintf(J, sizeof J, "{ kind: 'weapon', weapon: %s }", ow); rp_set_json(t, "thing", J); rp_set_str(t, "image.frame", on2); }   // (yours left in its place)
+                rp_set_json(s, "state.p.weapon", nw);
+                snprintf(msg, sizeof msg, "You take the %s", nn); say(s, msg, 1.5);
+                break;
+            } else {
+                snprintf(msg, sizeof msg, "E: take the %s (hits %d, %d left)", rp_str(t, "thing.weapon.name"), (int)rp_int(t, "thing.weapon.dmg"), (int)rp_int(t, "thing.weapon.dur"));
+                rp_set_str(s, "state.hint", msg);
+            }
+        } else if (!strcmp(kind, "stairs") && ax < 8 && ay < 8) { on = rp_str(t, "thing.to"); snprintf(onp, sizeof onp, "%s", rp_path(t)); }
+    }
+    const char *lock = rp_str(s, "state.lock");    // stairs: walked onto (not the one we arrived on, until we step off it)
+    if (*lock && strcmp(lock, onp)) rp_set_str(s, "state.lock", "");
+    if (*onp && !*rp_str(s, "state.lock")) { char to[32], from[32]; snprintf(to, sizeof to, "%s", on); snprintf(from, sizeof from, "%s", rp_str(s, "state.level")); go_to(w, s, to, from); }
+}

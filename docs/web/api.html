@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Systems API</title>
+<meta name="description" content="The rp_* functions Replay² systems use to reach the world.">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site-config.js"></script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<header data-site></header>
+
+<div class="page">
+<div class="docs">
+  <aside class="side" data-side></aside>
+
+  <main class="doc">
+    <div class="crumbs"><a href="index.html">replay²</a> / reference / systems api</div>
+    <h1>Systems API</h1>
+    <p class="lead">What a system defines, and the <code>rp_*</code> functions it calls to reach the world.
+      They live in <code>editor/engine/c2/replay.c2</code> (<code>#import "replay"</code>) and
+      <code>editor/engine/c2/replay.h</code> (for <code>.c</code> systems), with Replay's names.</p>
+
+    <div class="note"><p>This page is a start. Entries whose exact signature isn't written down yet show a
+      <span class="redact" style="width:8ch"></span> bar and a usage line taken from <a href="../SYSTEMS.md">SYSTEMS.md</a>.
+      Fill them from <code>replay.c2</code>.</p></div>
+
+    <!-- ===================================================== -->
+    <h2>a system</h2>
+    <p>A folder in the world's <code>systems/</code> with a <code>system.c2</code> (or <code>system.c</code>).
+      Any of these can be left out. A tick is 1/60 s, always.</p>
+    <div class="code">
+      <div class="code-head"><span>games/pong/systems/paddles/system.c2</span></div>
+<pre><code class="lang-c2">#import "replay"
+
+struct transform { double x, y; };
+struct rect { double w, h; };
+
+const char *requires(void) { return "transform paddle rect"; }
+
+void run(rp_world *w, rp_node *n, double dt) {
+    transform *x = rp_get(n, transform);   // written back after the call
+    double lim = rp_num(rp_node_at(w, "/data/rules"), "arena.h") / 2 - rp_get(n, rect)->h / 2;
+    x->y = fmax(-lim, fmin(lim, x->y));
+}</code></pre>
+    </div>
+
+    <section class="api" id="requires">
+      <h3><code>requires</code> <span class="chip">entry point</span></h3>
+      <pre class="sig"><code class="lang-c">const char *requires(void);</code></pre>
+      <p>Called once after each compile: the components <code>run</code> wants, by name, separated by spaces.</p>
+    </section>
+
+    <section class="api" id="run">
+      <h3><code>run</code> <span class="chip">entry point</span></h3>
+      <pre class="sig"><code class="lang-c">void run(rp_world *w, rp_node *n, double dt);</code></pre>
+      <p>Once a tick for each node that has all the components <code>requires</code> names, in tree order.</p>
+    </section>
+
+    <section class="api" id="tick">
+      <h3><code>tick</code> <span class="chip">entry point</span></h3>
+      <pre class="sig"><code class="lang-c">void tick(rp_world *w, double dt);</code></pre>
+      <p>Once a tick, before <code>run</code>.</p>
+    </section>
+
+    <section class="api" id="on_key">
+      <h3><code>on_key</code> <span class="chip">entry point</span></h3>
+      <pre class="sig"><code class="lang-c">void on_key(rp_world *w, const char *key, bool down, int player);</code></pre>
+      <p>A key pressed or let go while the game plays: SDL's name in lower case (<code>"w"</code>, <code>"space"</code>,
+        <code>"up"</code>, <code>"return"</code>).</p>
+    </section>
+
+    <section class="api" id="on_event">
+      <h3><code>on_event</code> <span class="chip">entry point</span></h3>
+      <pre class="sig"><code class="lang-c">void on_event(rp_world *w, const char *name, const char *data);</code></pre>
+      <p>Another system (or this one) called <a href="#rp_emit"><code>rp_emit</code></a>: right after the tick or key
+        handler that emitted it.</p>
+    </section>
+
+    <!-- ===================================================== -->
+    <h2>nodes</h2>
+
+    <section class="api" id="rp_node_at">
+      <h3><code>rp_node_at</code> <span class="chip">nodes</span></h3>
+      <pre class="sig" data-nocopy><span class="redact" style="width:42ch"></span></pre>
+<pre><code class="lang-c">rp_node *ball = rp_node_at(w, "/objects/ball");</code></pre>
+      <p>The node at a path. Also: <code>rp_query(w, "paddle transform", out, max)</code>,
+        <code>rp_select(w, "/data/input/*", out, max)</code>, <code>rp_children</code>, <code>rp_path</code>,
+        <code>rp_name</code>.</p>
+    </section>
+
+    <section class="api" id="rp_spawn">
+      <h3><code>rp_spawn</code> <span class="chip">nodes</span></h3>
+      <pre class="sig" data-nocopy><span class="redact" style="width:46ch"></span></pre>
+<pre><code class="lang-c">rp_spawn(w, "/entities/rocks/7", "{ rock: { size: 'big' }, image: { value: '/assets/rocks/big.png' } }");</code></pre>
+      <p>Makes the node (and the missing nodes on its path), its components from JSON5, added to what's there.
+        Undone by Stop and replayed by the timeline.</p>
+    </section>
+
+    <section class="api" id="rp_remove">
+      <h3><code>rp_remove</code> <span class="chip">nodes</span></h3>
+      <pre class="sig" data-nocopy><span class="redact" style="width:30ch"></span></pre>
+<pre><code class="lang-c">rp_remove(w, path);</code></pre>
+      <p>Removes the node, its children and components. Undone by Stop and replayed by the timeline.</p>
+    </section>
+
+    <!-- ===================================================== -->
+    <h2>fields by path</h2>
+    <p>A path is a component and what's inside it: <code>"transform.y"</code>, <code>"arena.h"</code>,
+      <code>"color[0]"</code>. Reading what isn't there gives 0, false or <code>""</code>; writing to a component the
+      node hasn't got adds it.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>read</th><th>write</th><th>what</th></tr></thead>
+      <tbody>
+        <tr><td><code>rp_num</code></td><td><code>rp_set_num</code></td><td>a number</td></tr>
+        <tr><td><code>rp_int</code></td><td><code>rp_set_int</code></td><td>an integer</td></tr>
+        <tr><td><code>rp_bool</code></td><td><code>rp_set_bool</code></td><td>true for anything but nothing, <code>null</code> and <code>false</code></td></tr>
+        <tr><td><code>rp_str</code></td><td><code>rp_set_str</code></td><td>a string</td></tr>
+        <tr><td><code>rp_has</code>, <code>rp_count</code></td><td><code>rp_unset</code></td><td>is it there, how many; take the component away</td></tr>
+        <tr><td><code>rp_key</code></td><td><code>rp_set_json</code></td><td>an object's i-th key; any value from JSON5</td></tr>
+      </tbody>
+    </table></div>
+<pre><code class="lang-c">rp_set_num(n, "vel.x", 500);
+double x = rp_num(n, "transform.x");
+rp_unset(n, "hidden");</code></pre>
+
+    <!-- ===================================================== -->
+    <h2>events</h2>
+    <section class="api" id="rp_emit">
+      <h3><code>rp_emit</code> <span class="chip">events</span></h3>
+      <pre class="sig" data-nocopy><span class="redact" style="width:44ch"></span></pre>
+<pre><code class="lang-c">rp_emit(w, "died", "{ score: 12 }");</code></pre>
+      <p>Tells every system with an <a href="#on_event"><code>on_event</code></a> (in their order), as soon as the
+        emitting system's tick or <code>on_key</code> returns. Up to 4096 a tick. Events aren't kept in the world.</p>
+    </section>
+
+    <!-- ===================================================== -->
+    <h2>savegames</h2>
+    <section class="api" id="rp_save">
+      <h3><code>rp_save</code> / <code>rp_load</code> / <code>rp_saved</code> <span class="chip">storage</span></h3>
+      <pre class="sig" data-nocopy><span class="redact" style="width:40ch"></span></pre>
+<pre><code class="lang-c">rp_save(w, "best", "/data/best");
+if (!rp_load(w, "best")) { /* none saved yet */ }</code></pre>
+      <p>Writes a node and its subtree's components to a slot in the player's folder
+        (<code>Replay2/&lt;world&gt;/saves/best.json5</code>). While the timeline runs ticks again,
+        <code>rp_save</code> writes nothing.</p>
+    </section>
+
+    <!-- ===================================================== -->
+    <h2>sound</h2>
+    <section class="api" id="rp_sound">
+      <h3><code>rp_sound</code> / <code>rp_sound_ex</code> <span class="chip">sound</span></h3>
+      <pre class="sig" data-nocopy><span class="redact" style="width:52ch"></span></pre>
+<pre><code class="lang-c">rp_sound(w, "jump", 1);                       // assets/jump.sfx at full volume
+rp_sound_ex(w, "hit.wav", 0.8, -0.5, 2.0);    // volume, pan -1..1, pitch</code></pre>
+      <p class="ret">a handle; 0 when nothing played.</p>
+      <p>Not world state: replays stay the same, and nothing plays while the timeline runs ticks again.</p>
+    </section>
+
+    <div class="pager">
+      <a href="index.html"><span class="k">previous</span>overview</a>
+      <a href="components.html" style="text-align:right"><span class="k">next</span>components</a>
+    </div>
+  </main>
+</div>
+</div>
+
+<footer data-site></footer>
+</body>
+</html>

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<!-- Copy this file to start a docs page: web/<name>.html, then add it to SITE.docs
+     (and SITE.nav if it belongs in the header) in assets/site-config.js.
+     Every page lives directly in web/, so all paths are "assets/...". -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PAGE TITLE</title>                       <!-- " · Replay²" is added by site.js -->
+<meta name="description" content="ONE SENTENCE ABOUT THIS PAGE.">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site-config.js"></script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<header data-site></header>                    <!-- filled from site-config.js -->
+
+<div class="page">
+<div class="docs">
+  <aside class="side" data-side></aside>        <!-- pages + this page's h2/h3, filled by site.js -->
+
+  <main class="doc">
+    <div class="crumbs"><a href="index.html">replay²</a> / GROUP / PAGE</div>
+    <h1>PAGE TITLE</h1>
+    <p class="lead">What this page covers, in one or two sentences.</p>
+
+    <h2>first section</h2>
+    <p>Text. Components and their markup: components.html.</p>
+
+    <div class="pager">
+      <a href="PREVIOUS.html"><span class="k">previous</span>PREVIOUS</a>
+      <a href="NEXT.html" style="text-align:right"><span class="k">next</span>NEXT</a>
+    </div>
+  </main>
+</div>
+</div>
+
+<footer data-site></footer>
+</body>
+</html>

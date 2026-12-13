@@ -1,0 +1,101 @@
+// forest: every built-in plant (tree, pine, bush, four of each), placed by staggered concentric intersection (Casey
+// Muratori, caseymuratori.com/blog_0012, The Witness's ground cover): the points where two families of concentric
+// circles cross (centres off the forest's left, below and above it), every third ring of each nudged out by 0.3 of the
+// ring step. A clearing in the middle, kgirls walking and idling in it. Each one an impostor past `from` (its
+// `impostor` component); the keys change them: + / - the forest's size, Space which ones (none, far, all), T tint, V views
+#import "replay"
+
+double HALF[8] = { 27, 40, 58, 85, 120, 170, 243, 342 };
+const double STEP = 4.5, CLEAR = 16;
+double from_of(const char *mode) { return !strcmp(mode, "none") ? 1e9 : !strcmp(mode, "all") ? 0 : 25; }
+void reach(double cx, double cy, double H, double base, int *i0, int *i1) {
+    double lo = -H - cx, hi = H - cx, nx = lo > 0 ? lo : hi < 0 ? -hi : 0, fx = fmax(fabs(lo), fabs(hi));
+    lo = -H - cy; hi = H - cy;
+    double ny = lo > 0 ? lo : hi < 0 ? -hi : 0, fy = fmax(fabs(lo), fabs(hi));
+    double n = sqrt(nx * nx + ny * ny), f = sqrt(fx * fx + fy * fy);
+    *i0 = (int)fmax(0, floor((n - base) / STEP) - 1); *i1 = (int)ceil((f - base) / STEP) + 1;
+}
+void build(rp_world *w, rp_node *s) {
+    rp_remove(w, "/objects/view/field");
+    rp_spawn(w, "/objects/view/field", "{ transform3d: {} }");
+    int size = (int)rp_int(s, "state.size");
+    double H = HALF[size - 1], Ax = -2 * H, Ay = -2 * H, Bx = -2 * H, By = 2 * H, base = H, from = from_of(rp_str(s, "state.mode"));
+    int a0, a1, b0, b1;
+    reach(Ax, Ay, H, base, &a0, &a1); reach(Bx, By, H, base, &b0, &b1);
+    double dx = Bx - Ax, dy = By - Ay, d = sqrt(dx * dx + dy * dy), ex = dx / d, ey = dy / d;
+    int n = 0, trees = 0, views = (int)rp_int(s, "state.views");
+    bool tint = rp_bool(s, "state.tint");
+    char p[96], c[400];
+    for (int i = a0; i <= a1; i++)
+        for (int j = b0; j <= b1; j++) {
+            double ra = base + STEP * i + (j % 3 == 0 ? 0.3 * STEP : 0), rb = base + STEP * j + (i % 3 == 0 ? 0.3 * STEP : 0);
+            if (d > ra + rb || d < fabs(ra - rb)) continue;   // (the two circles cross: two points, either side of AB)
+            double a = (ra * ra - rb * rb + d * d) / (2 * d), h = sqrt(fmax(0, ra * ra - a * a)), mx = Ax + ex * a, my = Ay + ey * a;
+            for (int sgn = -1; sgn <= 1; sgn += 2) {
+                double x = mx - ey * h * sgn, z = my + ex * h * sgn;
+                if (x < -H || x > H || z < -H || z > H) continue;
+                n++;
+                if (x * x + z * z <= CLEAR * CLEAR) continue;
+                double r = fmod((double)n * 2654435761.0, 4294967296.0) / 4294967296.0, u = fmod((double)n * 40503.0, 65536.0) / 65536.0;
+                const char *kind = r < 0.4 ? "pine" : r < 0.8 ? "tree" : "bush";
+                double s0 = r < 0.4 ? 5 : r < 0.8 ? 4 : 1.2, s1 = r < 0.4 ? 8 : r < 0.8 ? 6 : 2.2;
+                trees++;
+                snprintf(p, sizeof p, "/objects/view/field/%s%d", kind, n);
+                snprintf(c, sizeof c, "{ transform3d: { x: %g, z: %g, ry: %g, s: %g }, mesh: { value: '%s:%d' }, impostor: { from: %g, axes: 'xy', views: %d, debug: %s } }",
+                         x, z, u * 6.283, s0 + (s1 - s0) * u, kind, n % 4 + 1, from, views, tint ? "true" : "false");
+                rp_spawn(w, p, c);
+            }
+        }
+    for (int i = 0; i <= 12; i++) {               // (the clearing: a ring of kgirls, one in the middle)
+        double a = i * 6.283 / 12, rr = i == 12 ? 0 : 9;
+        snprintf(p, sizeof p, "/objects/view/field/girl%d", i);
+        snprintf(c, sizeof c, "{ transform3d: { x: %g, z: %g, ry: %g }, mesh: { value: '/assets/kgirl/kgirls01.fbx', texture: '/assets/kgirl/g01_texture.png' }, impostor: { from: %g, axes: 'xy', views: %d, debug: %s }, animator: { clip: '%s', t: %g, loop: true } }",
+                 sin(a) * rr, cos(a) * rr, a + 3.1416, from, views, tint ? "true" : "false", i % 2 == 0 ? "Walk" : "Idle", i * 0.37);
+        rp_spawn(w, p, c);
+    }
+    rp_set_int(s, "state.built", size); rp_set_int(s, "state.trees", trees);
+    rp_set_num(rp_node_at(w, "/objects/view/ground"), "transform3d.s", 2.5 * H + 60);   // (the ground and the camera's reach: past the forest)
+    rp_set_num(rp_node_at(w, "/objects/view"), "camera3d.far", fmax(300, 3 * H));
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state");
+    bool restyle = false;
+    if (rp_key_pressed(w, "=", 0) || rp_key_pressed(w, "keypad +", 0) || rp_key_pressed(w, "pageup", 0)) rp_set_int(s, "state.size", (long long)fmin(8, rp_int(s, "state.size") + 1));
+    if (rp_key_pressed(w, "-", 0) || rp_key_pressed(w, "keypad -", 0) || rp_key_pressed(w, "pagedown", 0)) rp_set_int(s, "state.size", (long long)fmax(1, rp_int(s, "state.size") - 1));
+    if (rp_key_pressed(w, "space", 0)) { const char *m = rp_str(s, "state.mode"); rp_set_str(s, "state.mode", !strcmp(m, "none") ? "far" : !strcmp(m, "far") ? "all" : "none"); restyle = true; }
+    if (rp_key_pressed(w, "t", 0)) { rp_set_bool(s, "state.tint", !rp_bool(s, "state.tint")); restyle = true; }
+    if (rp_key_pressed(w, "v", 0)) { int v = (int)rp_int(s, "state.views"); rp_set_int(s, "state.views", v >= 32 ? 4 : v * 2); restyle = true; }
+    if (rp_int(s, "state.built") != rp_int(s, "state.size")) build(w, s);
+    rp_node *ns[4096];
+    int n = rp_children(w, rp_node_at(w, "/objects/view/field"), ns, 4096);
+    if (restyle) {                                 // (every one's impostor: as the keys say)
+        double from = from_of(rp_str(s, "state.mode"));
+        for (int i = 0; i < n; i++) {
+            rp_set_num(ns[i], "impostor.from", from); rp_set_int(ns[i], "impostor.views", rp_int(s, "state.views")); rp_set_bool(ns[i], "impostor.debug", rp_bool(s, "state.tint"));
+        }
+    }
+    for (int i = 0; i <= 12; i++) {               // (the kgirls: their clips played)
+        char p[64];
+        snprintf(p, sizeof p, "/objects/view/field/girl%d", i);
+        rp_node *g = rp_node_at(w, p);
+        if (g) rp_set_num(g, "animator.t", rp_num(g, "animator.t") + dt);
+    }
+    double cnt = rp_num(s, "state.counted") - dt;
+    if (cnt <= 0) {                                // (how many are past their `from`: pictures; twice a second)
+        cnt = 0.5;
+        rp_node *v = rp_node_at(w, "/objects/view");
+        double ex = rp_num(v, "camera3d.eye[0]"), ey = rp_num(v, "camera3d.eye[1]"), ez = rp_num(v, "camera3d.eye[2]");
+        int far = 0, near = 0;
+        for (int i = 0; i < n; i++) {
+            double dx = rp_num(ns[i], "transform3d.x") - ex, dy = rp_num(ns[i], "transform3d.y") - ey, dz = rp_num(ns[i], "transform3d.z") - ez, f = rp_num(ns[i], "impostor.from");
+            if (dx * dx + dy * dy + dz * dz > f * f) far++; else near++;
+        }
+        rp_set_int(s, "state.far", far); rp_set_int(s, "state.near", near);
+    }
+    rp_set_num(s, "state.counted", cnt);
+    char b[200];
+    snprintf(b, sizeof b, "%d = %d pictures + %d meshes  +/-  SPACE: %s  T: tint %s  V: %d views", (int)(rp_int(s, "state.near") + rp_int(s, "state.far")),
+             (int)rp_int(s, "state.far"), (int)rp_int(s, "state.near"), rp_str(s, "state.mode"), rp_bool(s, "state.tint") ? "on" : "off", (int)rp_int(s, "state.views"));
+    rp_set_str(rp_node_at(w, "/objects/title"), "text.value", b);
+}

@@ -1,0 +1,115 @@
+// step: gravity (faster with the level), the lock, the rows cleared and the score, the next piece from a bag of
+// seven (its randomness is state.seed: world data, so the timeline rewinds it exactly)
+#import "replay"
+#import "blocks"
+
+static const int POINTS[4] = { 100, 300, 500, 800 };   // 1, 2, 3, 4 rows at once (times the level)
+static int rnd(rp_node *s, int n) {
+    long long v = rp_int(s, "state.seed") * 16807 % 2147483647;   // Park-Miller
+    rp_set_int(s, "state.seed", v);
+    return (int)(v % n);
+}
+static int draw_bag(rp_node *s) {
+    char bag[16];
+    snprintf(bag, sizeof bag, "%s", rp_str(s, "state.bag"));
+    if (!bag[0]) {
+        snprintf(bag, sizeof bag, "1234567");
+        for (int i = 6; i >= 1; i--) { int j = rnd(s, i + 1); char t = bag[i]; bag[i] = bag[j]; bag[j] = t; }   // shuffled
+    }
+    int n = (int)strlen(bag), k = bag[n - 1] - '0';
+    bag[n - 1] = 0;
+    rp_set_str(s, "state.bag", bag);
+    return k;
+}
+static void spawn(rp_world *w, rp_node *s, rp_node *r, const char *board) {
+    int cols = (int)rp_int(r, "rules.cols"), rows = (int)rp_int(r, "rules.rows");
+    blocks_piece p = { (int)rp_int(s, "state.next"), 0, cols / 2 - 2, -1 };
+    blocks_put(s, &p);
+    rp_set_int(s, "state.next", draw_bag(s));
+    rp_set_num(s, "state.timer", 0); rp_set_num(s, "state.ground", 0);
+    if (!blocks_fits(board, &p, cols, rows)) {   // no room: the game's over
+        rp_set_bool(s, "state.over", true);
+        rp_set_num(s, "state.timeout", rp_num(r, "rules.restart_after"));
+        if (rp_int(s, "state.score") > rp_int(s, "state.best")) rp_set_int(s, "state.best", rp_int(s, "state.score"));
+        rp_log(w, f"blocks: game over, score {rp_int(s, \"state.score\")}".data());
+    }
+}
+static void reset(rp_world *w, rp_node *s, rp_node *r, char *board) {
+    int n = (int)(rp_int(r, "rules.cols") * rp_int(r, "rules.rows"));
+    memset(board, '0', (size_t)n); board[n] = 0;
+    rp_set_str(s, "state.board", board);
+    rp_set_str(s, "state.bag", "");
+    rp_set_int(s, "state.score", 0); rp_set_int(s, "state.lines", 0); rp_set_int(s, "state.level", 1); rp_set_bool(s, "state.over", false);
+    rp_set_int(s, "state.next", draw_bag(s));
+    spawn(w, s, r, board);
+}
+static void lock(rp_world *w, rp_node *s, rp_node *r, char *board) {
+    int cols = (int)rp_int(r, "rules.cols"), rows = (int)rp_int(r, "rules.rows");
+    blocks_piece p;
+    blocks_get(s, &p);
+    int xy[8], n = blocks_cells(&p, xy);
+    for (int i = 0; i < n; i++) if (xy[i * 2 + 1] >= 0) board[xy[i * 2 + 1] * cols + xy[i * 2]] = (char)('0' + p.kind);
+    int k = blocks_clear_full(board, cols, rows);
+    if (k > 0) {
+        long long level = rp_int(s, "state.level");
+        rp_set_int(s, "state.score", rp_int(s, "state.score") + POINTS[k > 4 ? 3 : k - 1] * level);
+        long long lines = rp_int(s, "state.lines") + k;
+        rp_set_int(s, "state.lines", lines);
+        rp_set_int(s, "state.level", lines / rp_int(r, "rules.per_level") + 1);
+        rp_sound(w, "clear", 0.4);
+    } else rp_sound(w, "lock", 0.25);
+    rp_set_str(s, "state.board", board);
+    spawn(w, s, r, board);
+}
+static int repeats(rp_node *r, double t) {
+    double after = rp_num(r, "rules.repeat_after"), every = rp_num(r, "rules.repeat_every");
+    return t < after ? 0 : (int)floor((t - after) / every) + 1;
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *r = rp_node_at(w, "/data/rules");
+    int cols = (int)rp_int(r, "rules.cols"), rows = (int)rp_int(r, "rules.rows");
+    char board[512];
+    snprintf(board, sizeof board, "%s", rp_str(s, "state.board"));
+    if ((int)strlen(board) != cols * rows || rp_int(s, "state.kind") == 0) { reset(w, s, r, board); return; }
+    if (rp_bool(s, "state.over")) {       // game over: count down, then play again
+        double t = rp_num(s, "state.timeout") - dt;
+        rp_set_num(s, "state.timeout", t);
+        if (t <= 0) reset(w, s, r, board);
+        return;
+    }
+    blocks_piece p;
+    blocks_get(s, &p);
+    int move = (int)rp_int(s, "state.move");
+    if (move != 0) {                      // left / right held: repeat
+        double before = rp_num(s, "state.held"), held = before + dt;
+        rp_set_num(s, "state.held", held);
+        for (int i = 0; i < repeats(r, held) - repeats(r, before); i++) {
+            p.x += move;
+            if (!blocks_fits(board, &p, cols, rows)) { p.x -= move; break; }
+        }
+    }
+    double period = rp_num(r, "rules.fall") * pow(rp_num(r, "rules.faster"), (double)(rp_int(s, "state.level") - 1));
+    bool soft = rp_bool(s, "state.soft");
+    if (soft) period = fmin(period, 0.04);
+    p.y++;
+    bool grounded = !blocks_fits(board, &p, cols, rows);
+    p.y--;
+    if (grounded) {
+        blocks_put(s, &p);
+        double g = rp_num(s, "state.ground") + dt;
+        rp_set_num(s, "state.ground", g);
+        if (g >= rp_num(r, "rules.lock")) lock(w, s, r, board);
+        return;
+    }
+    rp_set_num(s, "state.ground", 0);
+    double timer = rp_num(s, "state.timer") + dt;
+    while (timer >= period) {
+        timer -= period;
+        p.y++;
+        if (!blocks_fits(board, &p, cols, rows)) { p.y--; break; }
+        if (soft) rp_set_int(s, "state.score", rp_int(s, "state.score") + 1);
+    }
+    rp_set_num(s, "state.timer", timer);
+    blocks_put(s, &p);
+}

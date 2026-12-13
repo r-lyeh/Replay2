@@ -1,0 +1,431 @@
+// soundgraph: sound effects as node graphs (Replay's plugins/soundgraph; editor/engine/soundgraph.h renders them,
+// the same samples as Replay's). Tones, noise, envelopes, slides and LFOs go through filters, echoes, a reverb, a
+// vocoder... into one Output. Every change renders it again and plays it (Play on change). Blue pins carry sound,
+// yellow ones control values (octaves, 0..1): drag from an output to an input to wire them (from a wired input: the
+// wire comes off); a box or Ctrl+click picks several, dragged together; Delete removes what's picked; a right click
+// on the background adds a node there; right or middle drag pans, the wheel zooms. The graph is drawn by ui2d
+// (editor/ui2d/ui2d_graph.h): big graphs cost only what's in view. The node picked shows its settings in the Inspector;
+// a right click: what to add there, or a node's menu (Duplicate, Disconnect, Delete): the editor's menus, typed to filter.
+// Add puts a node in too; Export .wav writes the sound
+// beside it. Ctrl+Z / Ctrl+Y, Ctrl+S. A game plays assets/laser.soundgraph as a sound named "laser" (to do).
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+enum { UNDO = 48 };
+
+typedef struct sgdoc {
+    char path[1024], dir[1024];
+    sg_graph g;
+    char *saved, *rendered_of, *undo[UNDO], *redo[UNDO];
+    int nundo, nredo;
+    ui2d_graph *gv;                       // the graph's view (editor/ui2d/ui2d_graph.h) and where it looks
+    ui2d_graph_view view;
+    int want, menu_node;                  // (a menu to open: 1 add here, 2 a node's)
+    ui2d_vec2 menu_at;
+    int sel;                              // the node picked (its id; 0: none)
+    float *s;                             // the sound
+    int n;
+    sg_info info;
+    bool autoplay, pending;
+    int play;                             // (the audio handle)
+    double rendered_ms;
+    bool framed;                          // (the nodes framed once the view's size is known)
+} sgdoc;
+
+const char *files(void) { return "soundgraph"; }
+const char *title(void) { return "Sound graph"; }      // (its name in menus, as Replay's P.title)
+const char *category(void) { return "Audio"; }   // (the Plugins menu: Audio >)
+
+static int find(sgdoc *d, int id) { for (int i = 0; i < d->g.nnodes; i++) if (d->g.nodes[i].id == id) return i; return -1; }
+
+static void render(sgdoc *d) {
+    if (d->rendered_of) ed_free(d->rendered_of);
+    d->rendered_of = sg_write(&d->g);
+    if (d->s) ed_free(d->s);
+    d->s = NULL;
+    double t0 = ed_now();
+    d->n = sg_render(&d->g, d->dir, &d->s, &d->info);
+    d->rendered_ms = (ed_now() - t0) * 1000;
+}
+
+static void play(sgdoc *d) {
+    if (!d->s || !d->n) return;
+    audio_stop(0);
+    d->play = audio_samples(d->s, d->n, SG_RATE, 1, 0, 1);
+}
+
+static void snapshot(sgdoc *d) {
+    if (d->nundo == UNDO) { ed_free(d->undo[0]); memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+    d->undo[d->nundo++] = sg_write(&d->g);
+    for (int i = 0; i < d->nredo; i++) ed_free(d->redo[i]);
+    d->nredo = 0;
+}
+
+static void undo_redo(sgdoc *d, bool redo) {
+    char **from = redo ? d->redo : d->undo, **to = redo ? d->undo : d->redo;
+    int *nf = redo ? &d->nredo : &d->nundo, *nt = redo ? &d->nundo : &d->nredo;
+    if (!*nf) return;
+    if (*nt < UNDO) to[(*nt)++] = sg_write(&d->g);
+    char *t = from[--*nf], e[100];
+    sg_parse(&d->g, t, e, sizeof e);
+    ed_free(t);
+    d->pending = true;
+}
+
+void *open(const char *path) {
+    sgdoc *d = calloc(1, sizeof *d);
+    d->gv = ui2d_graph_new();
+    strncpy(d->path, path, sizeof d->path - 1);
+    strcpy(d->dir, d->path);
+    char *s = strrchr(d->dir, '/'), *b = strrchr(d->dir, '\\');
+    if (b > s) s = b;
+    if (s) s[1] = 0; else d->dir[0] = 0;
+    char err[200];
+    if (!sg_load(&d->g, path, err, sizeof err)) {
+        char m[300];
+        snprintf(m, sizeof m, "%s (an empty graph instead)", err);
+        ed_log(m);
+    }
+    d->saved = sg_write(&d->g);
+    d->autoplay = true;
+    d->view.x = 420; d->view.y = 180;
+    render(d);
+    play(d);                              // (heard as it opens)
+    return d;
+}
+
+void close(void *p) {
+    sgdoc *d = p;
+    ui2d_graph_free(d->gv);
+    if (d->s) ed_free(d->s);
+    ed_free(d->saved);
+    if (d->rendered_of) ed_free(d->rendered_of);
+    for (int i = 0; i < d->nundo; i++) ed_free(d->undo[i]);
+    for (int i = 0; i < d->nredo; i++) ed_free(d->redo[i]);
+    free(d);
+}
+
+bool save(void *p, const char *path) {
+    sgdoc *d = p;
+    if (!sg_save(&d->g, path)) return false;
+    ed_free(d->saved);
+    d->saved = sg_write(&d->g);
+    return true;
+}
+
+static int pin_of(int node, int k, bool out) { return node * 16 + (out ? 8 : k) + 1; }
+
+static void remove_node(sgdoc *d, int id) {
+    int i = find(d, id);
+    if (i < 0) return;
+    memmove(d->g.nodes + i, d->g.nodes + i + 1, (d->g.nnodes - i - 1) * sizeof d->g.nodes[0]);
+    d->g.nnodes--;
+    for (int l = d->g.nlinks - 1; l >= 0; l--)
+        if (d->g.links[l].from == id || d->g.links[l].to == id) {
+            memmove(d->g.links + l, d->g.links + l + 1, (d->g.nlinks - l - 1) * sizeof d->g.links[0]);
+            d->g.nlinks--;
+        }
+    if (d->sel == id) d->sel = 0;
+}
+
+static sg_node *add_node(sgdoc *d, int kind) {
+    if (d->g.nnodes >= SG_NODES) return NULL;
+    snapshot(d);
+    int id = 1;
+    for (int i = 0; i < d->g.nnodes; i++) if (d->g.nodes[i].id >= id) id = d->g.nodes[i].id + 1;
+    sg_node *n = &d->g.nodes[d->g.nnodes++];
+    memset(n, 0, sizeof *n);
+    n->id = id;
+    n->kind = kind;
+    float z = d->view.zoom > 0 ? d->view.zoom : 1;
+    n->x = (200 - d->view.x) / z;         // (near the view's top left)
+    n->y = (80 - d->view.y) / z + (id % 5) * 20;
+    sg_defaults(n);
+    d->sel = id;
+    ui2d_graph_select(d->gv, (unsigned long long)id, false);
+    d->pending = true;
+    return n;
+}
+
+static void duplicate_node(sgdoc *d, int id) {
+    int i = find(d, id);
+    if (i < 0) return;
+    sg_node keep = d->g.nodes[i];
+    sg_node *n = add_node(d, keep.kind);
+    if (!n) return;
+    int nid = n->id;
+    *n = keep;
+    n->id = nid; n->x += 30; n->y += 30;
+}
+static void disconnect_node(sgdoc *d, int id) {
+    bool any = false;
+    for (int l = 0; l < d->g.nlinks && !any; l++) any = d->g.links[l].from == id || d->g.links[l].to == id;
+    if (!any) return;
+    snapshot(d);
+    for (int l = d->g.nlinks - 1; l >= 0; l--)
+        if (d->g.links[l].from == id || d->g.links[l].to == id) { memmove(d->g.links + l, d->g.links + l + 1, (d->g.nlinks - l - 1) * sizeof d->g.links[0]); d->g.nlinks--; }
+    d->pending = true;
+}
+static void menus(ux *x, sgdoc *d) {      // the graph's menus (the editor's: type to filter): the background's, a node's
+    if (d->want == 1) ux_menu_open(x, "sg_add");
+    if (d->want == 2) ux_menu_open(x, "sg_node");
+    d->want = 0;
+    if (ux_menu_begin(x, "sg_add")) {
+        ux_menu_label(x, "Add here");
+        for (int k = 0; k < sg_kinds(); k++)
+            if (sg_kind_at(k)->name[0] && ux_menu_item(x, sg_kind_at(k)->title, NULL)) { sg_node *n = add_node(d, k); if (n) { n->x = d->menu_at.x; n->y = d->menu_at.y; } }
+        ux_menu_separator(x);
+        if (ux_menu_item(x, "Fit", NULL)) d->framed = false;
+        ux_menu_end(x);
+    }
+    if (ux_menu_begin(x, "sg_node")) {
+        int i = find(d, d->menu_node);
+        if (i >= 0) {
+            ux_menu_label(x, sg_kind_at(d->g.nodes[i].kind)->title);
+            if (ux_menu_item(x, "Duplicate", UX_ICON_COPY)) duplicate_node(d, d->menu_node);
+            if (ux_menu_item(x, "Disconnect", NULL)) disconnect_node(d, d->menu_node);
+            ux_menu_separator(x);
+            if (ux_menu_item_ex(x, "Delete", UX_ICON_TRASH_2, "Del", true, true)) { snapshot(d); remove_node(d, d->menu_node); d->pending = true; }
+        }
+        ux_menu_end(x);
+    }
+}
+
+// its tab, on our widgets (editor/ux): the bar, the wave, the graph (the picked node's settings: the Inspector)
+static void graph(ux *x, sgdoc *d, ui2d_rect area) {
+    ui2d_ctx *u = ux_ui2d(x);
+    const ux_theme *th = ux_get_theme(x);
+    const ui2d_font *font = ux_face_font(x, UX_MEDIUM, th->text_sm);
+    ui2d_graph_set_add(d->gv, (ux_mods(x) & 3) != 0);
+    if (ux_mouse_over(x, area) && !ux_wants_keyboard(x) && (ux_key(x, 0x7f, false) || ux_key(x, 8, false)))   // (Delete, Backspace)
+        ui2d_graph_delete_selected(d->gv);
+    ui2d_graph_style st;
+    ui2d_graph_style_default(&st);
+    st.text_size = th->text_sm;
+    ui2d_push_clip(u, area);
+    ui2d_graph_begin(d->gv, u, area, &d->view, font, &st);
+    for (int i = 0; i < d->g.nnodes; i++) {
+        sg_node *n = &d->g.nodes[i];
+        const sg_kind *k = sg_kind_at(n->kind);
+        if (ui2d_graph_node_begin(d->gv, (unsigned long long)n->id, &n->x, &n->y, k->title, 170)) d->sel = n->id;
+        for (int p = 0; p < k->nin; p++) ui2d_graph_input(d->gv, pin_of(n->id, p, false), k->in[p].name, k->in[p].control ? 2 : 1);
+        char t[96];                       // (kept to the node's end: the row is drawn there)
+        if (k->nparam) {                  // (a line: its main setting)
+            const sg_param *sp = &k->p[0];
+            if (sp->file) snprintf(t, sizeof t, "%s", n->file[0] ? n->file : "(no file)");
+            else if (sp->options) snprintf(t, sizeof t, "%s", sp->names[(int)n->p[0] - 1]);
+            else snprintf(t, sizeof t, "%s %g%s", sp->name, n->p[0], sp->unit ? sp->unit : "");
+            ui2d_graph_text(d->gv, t, (ui2d_color){ 0, 0, 0, 0 });
+        }
+        if (k->has_out) ui2d_graph_output(d->gv, pin_of(n->id, 0, true), "out", k->out_control ? 2 : 1);
+        ui2d_graph_node_end(d->gv);
+    }
+    for (int l = 0; l < d->g.nlinks; l++) {
+        sg_link *L = &d->g.links[l];
+        int to = find(d, L->to);
+        if (to < 0 || find(d, L->from) < 0) continue;
+        const sg_kind *k = sg_kind_at(d->g.nodes[to].kind);
+        int pin = -1;
+        for (int p = 0; p < k->nin; p++) if (!strcmp(k->in[p].name, L->input)) pin = p;
+        if (pin >= 0) ui2d_graph_link(d->gv, l + 1, pin_of(L->from, 0, true), pin_of(L->to, pin, false));
+    }
+    ui2d_graph_end(d->gv);
+    if (!d->framed && area.w > 100 && area.h > 100) { d->framed = true; ui2d_graph_fit(d->gv, &d->view, area.w, area.h, 1); }
+    // what changed: wires made, wires taken off, nodes deleted
+    int a, b, id;
+    while (ui2d_graph_link_created(d->gv, &a, &b)) {
+        int fn = (a - 1) / 16, tn = (b - 1) / 16, tp = (b - 1) % 16;
+        int ti = find(d, tn);
+        if (ti < 0 || find(d, fn) < 0 || tp >= 8) continue;
+        const sg_kind *k = sg_kind_at(d->g.nodes[ti].kind);
+        if (tp >= k->nin) continue;
+        snapshot(d);
+        for (int l = d->g.nlinks - 1; l >= 0; l--)   // (an input takes one wire: the new one)
+            if (d->g.links[l].to == tn && !strcmp(d->g.links[l].input, k->in[tp].name)) {
+                memmove(d->g.links + l, d->g.links + l + 1, (d->g.nlinks - l - 1) * sizeof d->g.links[0]);
+                d->g.nlinks--;
+            }
+        if (d->g.nlinks < SG_LINKS) {
+            sg_link *L = &d->g.links[d->g.nlinks++];
+            memset(L, 0, sizeof *L);
+            L->from = fn; L->to = tn;
+            strcpy(L->out, "out");
+            snprintf(L->input, sizeof L->input, "%s", k->in[tp].name);
+        }
+        d->pending = true;
+    }
+    int removed[64], nr = 0;
+    while (ui2d_graph_link_removed(d->gv, &id)) if (nr < 64) removed[nr++] = id;
+    if (nr) {
+        snapshot(d);
+        for (int i = 0; i < nr; i++) for (int j = i + 1; j < nr; j++) if (removed[j] > removed[i]) { int t = removed[i]; removed[i] = removed[j]; removed[j] = t; }
+        for (int i = 0; i < nr; i++) {
+            int l = removed[i] - 1;
+            if (l < 0 || l >= d->g.nlinks) continue;
+            memmove(d->g.links + l, d->g.links + l + 1, (d->g.nlinks - l - 1) * sizeof d->g.links[0]);
+            d->g.nlinks--;
+        }
+        d->pending = true;
+    }
+    bool first = true;
+    unsigned long long gone;
+    while (ui2d_graph_node_deleted(d->gv, &gone)) { if (first) snapshot(d); first = false; remove_node(d, (int)gone); d->pending = true; }
+    if (d->sel && !ui2d_graph_is_selected(d->gv, (unsigned long long)d->sel)) {
+        unsigned long long one;
+        d->sel = ui2d_graph_selection(d->gv, &one, 1) ? (int)one : 0;
+    }
+    // a right click on the background: the kinds of node, to put one there
+    ui2d_vec2 at;
+    if (ui2d_graph_context(d->gv, &at)) { d->want = 1; d->menu_at = at; }
+    unsigned long long cn;
+    if (ui2d_graph_node_context(d->gv, &cn, &at) && find(d, (int)cn) >= 0) {
+        d->want = 2; d->menu_node = (int)cn; d->sel = (int)cn;
+        if (!ui2d_graph_is_selected(d->gv, cn)) { ui2d_graph_set_add(d->gv, false); ui2d_graph_select(d->gv, cn, false); }
+    }
+    ui2d_pop_clip(u);
+}
+
+static void paint_wave(ux *x, ui2d_rect r, sgdoc *d) {
+    ui2d_ctx *u = ux_ui2d(x);
+    ui2d_rect_fill(u, r, 4, (ui2d_color){ 22, 24, 30, 255 });
+    float mid = r.y + r.h / 2;
+    ui2d_rect_fill(u, (ui2d_rect){ r.x, mid, r.w, 1 }, 0, (ui2d_color){ 60, 64, 76, 255 });
+    if (!d->s || !d->n) return;
+    int W = (int)r.w;
+    for (int i = 0; i < W; i++) {
+        int a = (int)((double)i / W * d->n), b = (int)((double)(i + 1) / W * d->n);
+        if (b <= a) b = a + 1;
+        float lo = 0, hi = 0;
+        for (int k = a; k < b && k < d->n; k++) { if (d->s[k] < lo) lo = d->s[k]; if (d->s[k] > hi) hi = d->s[k]; }
+        ui2d_rect_fill(u, (ui2d_rect){ r.x + i, mid - hi * r.h / 2, 1, (hi - lo) * r.h / 2 + 1 }, 0, (ui2d_color){ 79, 163, 224, 255 });
+    }
+}
+
+static bool settings(ux *x, sgdoc *d) {
+    const ux_theme *th = ux_get_theme(x);
+    int i = find(d, d->sel);
+    if (i < 0) return false;
+    sg_node *n = &d->g.nodes[i];
+    const sg_kind *k = sg_kind_at(n->kind);
+    ux_text(x, k->title, UX_MEDIUM, th->text, UX_TEXT);
+    ux_text(x, k->about, UX_REGULAR, th->text_sm, UX_TEXT3);
+    ux_push_idi(x, n->id);                // (each node's fields their own: their bars, their reverts)
+    bool ch = false;
+    for (int p = 0; p < k->nparam; p++) {
+        const sg_param *sp = &k->p[p];
+        char label[48];
+        snprintf(label, sizeof label, sp->unit ? "%s (%s)" : "%s", sp->name, sp->unit);
+        ux_push_idi(x, p);
+        if (sp->file) ch |= ux_prop_text(x, label, n->file, sizeof n->file);
+        else if (sp->options) {
+            int idx = (int)n->p[p] - 1;
+            if (ux_prop_enum(x, label, sp->names, sp->options, &idx)) { n->p[p] = idx + 1; ch = true; }
+        } else if (sp->integer) {
+            int v = (int)n->p[p];
+            if (ux_prop_int_in(x, label, &v, (int)sp->min, (int)sp->max)) { n->p[p] = v; ch = true; }
+        } else {
+            float v = (float)n->p[p];
+            float stp = (float)((sp->max - sp->min) / 200);
+            if (sp->log) stp = (float)(n->p[p] * 0.02 + sp->min * 0.01);
+            if (ux_prop_num(x, label, &v, (float)sp->min, (float)sp->max, stp)) { n->p[p] = v; ch = true; }
+        }
+        ux_pop_id(x);
+    }
+    ux_pop_id(x);
+    if (ch) sg_check(n);
+    return ch;
+}
+
+static void settings_undoable(ux *x, sgdoc *d) {   // (a change: an undo step, unless the last one is the same)
+    char *before = sg_write(&d->g);
+    if (settings(x, d)) {
+        if (!d->nundo || strcmp(d->undo[d->nundo - 1], before)) {
+            if (d->nundo == UNDO) { ed_free(d->undo[0]); memmove(d->undo, d->undo + 1, (UNDO - 1) * sizeof *d->undo); d->nundo--; }
+            d->undo[d->nundo++] = before;
+            before = NULL;
+        }
+        d->pending = true;
+    }
+    if (before) ed_free(before);
+}
+
+bool inspector_ux(ux *x, void *p) {      // the node picked, in the editor's Inspector
+    sgdoc *d = p;
+    if (find(d, d->sel) < 0) return false;
+    settings_undoable(x, d);
+    return true;
+}
+
+bool tab_ux(ux *x, void *p, ui2d_rect area) {
+    sgdoc *d = p;
+    const ux_theme *th = ux_get_theme(x);
+    if (!ux_wants_keyboard(x)) {
+        if (ux_key(x, 'z', true)) undo_redo(d, false);
+        if (ux_key(x, 'y', true)) undo_redo(d, true);
+    }
+    bool narrow = area.w < 760;
+    // the bar: Add, Play, Play on change, Fit, Export .wav, what it is
+    ui2d_rect bar = ux_cut(&area, 2, th->row, 6);
+    ui2d_rect b = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_PLUS, "Add"), 6);
+    if (ux_button_in(x, b, "add", UX_ICON_PLUS, "Add", UX_TEXT, false, true)) ux_menu_open(x, "addmenu");
+    if (ux_menu_begin(x, "addmenu")) {
+        for (int k = 0; k < sg_kinds(); k++)
+            if (sg_kind_at(k)->name[0] && ux_menu_item(x, sg_kind_at(k)->title, NULL)) (void)add_node(d, k);
+        ux_menu_end(x);
+    }
+    b = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_PLAY, "Play"), 8);
+    if (ux_button_in(x, b, "play", UX_ICON_PLAY, "Play", UX_TEXT, true, true)) play(d);
+    b = ux_cut(&bar, 0, ux_check_w(x, "Play on change"), 10);
+    ux_check(x, b, "autoplay", "Play on change", &d->autoplay);
+    b = ux_cut(&bar, 0, ux_button_w(x, NULL, "Fit"), 6);
+    if (ux_button_in(x, b, "fit", NULL, "Fit", UX_TEXT, false, true)) d->framed = false;
+    b = ux_cut(&bar, 0, ux_button_w(x, UX_ICON_DOWNLOAD, "Export .wav"), 10);
+    if (ux_button_in(x, b, "export", UX_ICON_DOWNLOAD, "Export .wav", UX_TEXT, false, true)) {
+        char w[1100];
+        snprintf(w, sizeof w, "%s", d->path);
+        char *dot = strrchr(w, '.');
+        if (dot) strcpy(dot, ".wav");
+        char m[1200];
+        snprintf(m, sizeof m, sg_write_wav(d->s, d->n, w) ? "wrote %s" : "can't write %s", w);
+        ed_log(m);
+    }
+    char info[200];
+    if (d->info.err[0]) snprintf(info, sizeof info, "%s", d->info.err);
+    else snprintf(info, sizeof info, "%.2f s, peak %.2f%s, %d nodes (%.0f ms)", d->n / (double)SG_RATE, d->info.peak,
+                  d->info.clipped ? ", clipped" : "", d->info.nodes, d->rendered_ms);
+    ux_text_in(x, bar, info, UX_REGULAR, th->text_sm, th->c[d->info.err[0] || d->info.clipped ? UX_WARNING : UX_TEXT3], -1);
+    // the wave (a click plays it), the graph, the settings
+    ui2d_rect wave = ux_cut(&area, 2, 56, 6);
+    paint_wave(x, wave, d);
+    if (ux_click(x, wave, "wave", NULL)) play(d);
+    (void)narrow;
+    graph(x, d, area);                    // (the node picked: its settings in the Inspector, inspector_ux)
+    menus(x, d);
+    if (d->pending && !ux_mouse_down(x, 0)) {   // (a change, the mouse let go: rendered, played)
+        d->pending = false;
+        char *now = sg_write(&d->g);
+        bool same = d->rendered_of && !strcmp(now, d->rendered_of);
+        ed_free(now);
+        if (!same) { render(d); if (d->autoplay) play(d); }
+    }
+    char *now = sg_write(&d->g);
+    bool dirty = strcmp(now, d->saved) != 0;
+    ed_free(now);
+    return dirty;
+}
+
+void doc_menu_ux(ux *x, void *p) {       // its items in the Plugins menu, its graph in view (Replay's)
+    sgdoc *d = p;
+    if (ux_menu_item(x, "Play", UX_ICON_PLAY)) play(d);
+    if (ux_menu_check(x, "Play on change", NULL, NULL, d->autoplay, true)) d->autoplay = !d->autoplay;
+    if (ux_menu_sub_begin(x, "Add")) {
+        for (int k = 0; k < sg_kinds(); k++)
+            if (sg_kind_at(k)->name[0] && ux_menu_item(x, sg_kind_at(k)->title, NULL)) (void)add_node(d, k);
+        ux_menu_sub_end(x);
+    }
+    if (ux_menu_item(x, "Fit", NULL)) d->framed = false;
+    if (ux_menu_item_ex(x, "Undo", UX_ICON_UNDO_2, "Ctrl Z", d->nundo > 0, false)) undo_redo(d, false);
+    if (ux_menu_item_ex(x, "Redo", UX_ICON_REDO_2, "Ctrl Y", d->nredo > 0, false)) undo_redo(d, true);
+}

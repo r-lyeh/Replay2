@@ -1,0 +1,52 @@
+// space: what asteroids' systems share (`#import "space"`; Replay's data/lib/space, in C²). Saved, it makes every
+// system compile again. Plain helpers, no state: the game's state lives in the world (/data/state), so it
+// saves, rewinds and replays.
+#import "replay"
+
+// leave one edge, come back at the other
+[[export]] void space_wrap(double *x, double *y, double w, double h) {
+    if (*x < -w / 2) *x += w; else if (*x > w / 2) *x -= w;
+    if (*y < -h / 2) *y += h; else if (*y > h / 2) *y -= h;
+}
+
+// the shortest way from one to the other, across the wrap
+[[export]] double space_delta(double from, double to, double size) {
+    double d = to - from;
+    if (d > size / 2) d -= size; else if (d < -size / 2) d += size;
+    return d;
+}
+
+// into -pi..pi (floored, as Lua's %)
+[[export]] double space_angle(double a) {
+    double m = 2 * M_PI, t = a + M_PI;
+    return t - floor(t / m) * m - M_PI;
+}
+
+// 0..1: Park-Miller on a seed (a number at path, in node n: "seed" of /data/state; a rewind replays it)
+[[export]] double space_rand(rp_node *n, const char *path) {
+    long long s = rp_int(n, path) * 16807 % 2147483647;
+    rp_set_int(n, path, s);
+    return (double)s / 2147483647;
+}
+
+static double lcg(long long *seed) { *seed = *seed * 16807 % 2147483647; return (double)*seed / 2147483647; }
+
+// a burst of sparks at x, y (where a rock broke, or a ship died): n of them, speeds v0..v1, lives l0..l1, in a
+// colour, from a seed of their own (the same burst whoever makes it). Replay made them from an event (systems/sparks'
+// on_event); here the one that bursts makes them. /entities/sparks is drawn over the ships (layer fx).
+[[export]] void space_burst(rp_world *w, double x, double y, int n, double v0, double v1, double l0, double l1,
+                            double size, int r, int g, int b, long long seed) {
+    if (!rp_node_at(w, "/entities/sparks")) rp_spawn(w, "/entities/sparks", "{ layer: 'fx' }");
+    rp_node *state = rp_node_at(w, "/data/state");
+    for (int i = 0; i < n; i++) {
+        double a = lcg(&seed) * 2 * M_PI, sp = v0 + lcg(&seed) * (v1 - v0), life = l0 + lcg(&seed) * (l1 - l0);
+        long long id = rp_int(state, "sparks") + 1;          // (their names: a count in the state)
+        rp_set_int(state, "sparks", id);
+        rp_node *s = rp_spawn(w, f"/entities/sparks/{id}".data(), "{ image: { value: '/assets/spark.png' } }");
+        rp_set_num(s, "transform.x", x); rp_set_num(s, "transform.y", y);
+        rp_set_num(s, "vel.x", cos(a) * sp); rp_set_num(s, "vel.y", sin(a) * sp);
+        rp_set_num(s, "spark.life", life); rp_set_num(s, "spark.max", l1);
+        rp_set_num(s, "image.w", size); rp_set_num(s, "image.h", size);
+        rp_set_int(s, "image.color[0]", r); rp_set_int(s, "image.color[1]", g); rp_set_int(s, "image.color[2]", b);
+    }
+}

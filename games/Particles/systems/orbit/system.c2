@@ -1,0 +1,10 @@
+// orbit: the comet goes round in a circle (its particles stay behind: a trail)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *c = rp_node_at(w, "/objects/comet");
+    double t = rp_num(st, "state.t") + dt;
+    rp_set_num(st, "state.t", t);
+    rp_set_num(c, "transform.x", 180 + cos(t * 1.5) * 90);
+    rp_set_num(c, "transform.y", sin(t * 1.5) * 90);
+}

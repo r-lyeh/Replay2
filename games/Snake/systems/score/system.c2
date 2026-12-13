@@ -1,0 +1,27 @@
+// score: what the snake does, heard as events (systems/snake's rp_emit): a sound for each; a death that beats
+// the best score saves it (rp_save: /data/best in the player's folder), read back when the game starts (rp_load)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *b = rp_node_at(w, "/data/best");
+    if (b && !rp_bool(b, "loaded.value")) {   // (once a play: the best score saved before, if any)
+        rp_load(w, "best");
+        rp_set_bool(b, "loaded.value", true);
+    }
+}
+
+void on_event(rp_world *w, const char *name, const char *data) {
+    rp_node *s = rp_node_at(w, "/data/state"), *b = rp_node_at(w, "/data/best");
+    if (!s || !b) return;
+    if (!strcmp(name, "ate")) rp_sound(w, "eat", 0.5);
+    if (!strcmp(name, "died")) {
+        rp_sound(w, "die", 0.6);
+        long long score = rp_int(s, "snake.score");
+        if (score > rp_int(b, "score.value")) {
+            rp_set_int(b, "score.value", score);
+            rp_set_bool(b, "loaded.value", true);
+            rp_save(w, "best", "/data/best");
+            rp_log(w, f"a new best: {score} ({data})".data());
+        }
+    }
+}

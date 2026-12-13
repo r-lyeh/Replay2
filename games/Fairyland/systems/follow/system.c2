@@ -1,0 +1,39 @@
+// follow: once she's your friend (her talks start at the rules' `friend` line: you said yes), the fairy flies after
+// you round the walls and furniture (rp_map_path over the room's solid layers), a little way off; she waits while
+// you talk. Till then she stays where she is. Her way is looked for again twice a second
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *rl = rp_node_at(w, "/data/rules"), *f = rp_node_at(w, "/objects/fairy");
+    if (!st || !rl || !f) return;
+    if (!rp_bool(st, "follow.friend")) {          // (once friends, always: the dialog can move on past that line)
+        if (rp_has(st, "talk.start") && rp_int(st, "talk.start") == rp_int(rl, "room.friend")) rp_set_bool(st, "follow.friend", true);
+        else return;
+    }
+    double x = rp_num(f, "transform.x"), y = rp_num(f, "transform.y"), px = rp_num(st, "walk.x"), py = rp_num(st, "walk.y");
+    double far = hypot(px - x, py - y);
+    if (rp_bool(st, "talk.on") || far < rp_num(rl, "room.reach") * 0.8) { rp_set_json(st, "follow.way", "[]"); return; }
+    double t = rp_num(st, "follow.t") - dt;
+    if (rp_count(st, "follow.way") == 0 || t <= 0) {
+        t = 0.5;
+        double pts[128];
+        int n = rp_map_path(rp_node_at(w, "/objects/room/walls"), "walls decor", x, y, px, py, pts, 64);
+        char buf[4096]; int o = snprintf(buf, sizeof buf, "[");
+        for (int i = 0; i < n * 2 && o < 4000; i++) o += snprintf(buf + o, sizeof buf - o, "%s%g", i ? ", " : "", pts[i]);
+        snprintf(buf + o, sizeof buf - o, "]");
+        rp_set_json(st, "follow.way", buf);
+        rp_set_int(st, "follow.next", 0);
+    }
+    rp_set_num(st, "follow.t", t);
+    int next = rp_int(st, "follow.next");
+    if (next * 2 + 1 >= rp_count(st, "follow.way")) return;
+    char k[48];
+    snprintf(k, sizeof k, "follow.way[%d]", next * 2);
+    double wx = rp_num(st, k);
+    snprintf(k, sizeof k, "follow.way[%d]", next * 2 + 1);
+    double wy = rp_num(st, k);
+    double ex = wx - x, ey = wy - y, d = hypot(ex, ey), step = 70 * fmin(dt, 1.0 / 30);
+    if (d <= step) { x = wx; y = wy; rp_set_int(st, "follow.next", next + 1); }
+    else { x += ex / d * step; y += ey / d * step; }
+    rp_set_num(f, "transform.x", x); rp_set_num(f, "transform.y", y);
+}

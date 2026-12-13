@@ -1,0 +1,1 @@
+{ rate: 20, bundle: true, keys: 60, hz: 60 }

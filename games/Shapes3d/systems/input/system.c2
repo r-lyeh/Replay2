@@ -1,0 +1,16 @@
+// input: which keys are held (data: saved, rewound, replayed), and W toggles the wireframes
+#import "replay"
+
+void on_key(rp_world *w, const char *key, bool down, int player) {
+    rp_node *in = rp_node_at(w, "/data/input");
+    if (strchr(key, '.')) {}   // ("." can't be in a field's name: not kept)
+    else if (down) rp_set_bool(in, f"held.{key}".data(), true);
+    else rp_unset(in, f"held.{key}".data());
+    if (!down || strcmp(key, "w")) return;
+    rp_node *st = rp_node_at(w, "/data/state");
+    bool on = !rp_bool(st, "state.wire");
+    rp_set_bool(st, "state.wire", on);
+    rp_node *nodes[64];
+    int n = rp_select(w, "/objects/view/wire_*", nodes, 64);
+    for (int i = 0; i < n; i++) rp_set_bool(nodes[i], "mesh.wire", on);
+}

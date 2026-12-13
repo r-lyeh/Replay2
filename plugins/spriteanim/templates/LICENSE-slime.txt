@@ -1,0 +1,1 @@
+slime.png: CC0 (Replay, r-lyeh: plugins/spriteanim/tools/make_slime.py)

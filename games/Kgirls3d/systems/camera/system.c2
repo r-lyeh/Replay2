@@ -1,0 +1,34 @@
+// camera: FWK's: 10 units above her, 10 away from that point, 1% of the way there a frame (at 60 fps): it lags,
+// then catches up; it looks at her feet. Q / E turn it round her. Her name tag over her head (rp_project3d), and
+// the frame and keys at the top.
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *R = rp_node_at(w, "/data/rules"), *S = rp_node_at(w, "/data/state"), *view = rp_node_at(w, "/objects/view");
+    if (!R || !S || !view) return;
+    double U = rp_num(R, "rules.unit"), x = rp_num(S, "girl.x"), y = rp_num(S, "girl.y"), z = rp_num(S, "girl.z");
+    double cx = rp_num(S, "girl.cam.x"), cy = rp_num(S, "girl.cam.y"), cz = rp_num(S, "girl.cam.z");
+    double turn = rp_axis(w, "turn_left", "turn_right", 0);
+    if (turn != 0) {                      // (Q / E: round her)
+        double a = turn * 2 * dt, vx = cx - x, vz = cz - z;
+        cx = x + vx * cos(a) - vz * sin(a); cz = z + vx * sin(a) + vz * cos(a);
+    }
+    double px = x, py = y + rp_num(R, "rules.cam.up") * U, pz = z;   // (the point above her; away from it, towards the camera)
+    double vx = cx - px, vy = cy - py, vz = cz - pz, l = sqrt(vx * vx + vy * vy + vz * vz);
+    if (l < 1e-4) { vx = 0; vy = 0; vz = 1; l = 1; }
+    double away = rp_num(R, "rules.cam.away") * U;
+    double tx = px + vx / l * away, ty = py + vy / l * away, tz = pz + vz / l * away;
+    double k = 1 - pow(1 - rp_num(R, "rules.cam.follow"), dt * 60);
+    cx += (tx - cx) * k; cy += (ty - cy) * k; cz += (tz - cz) * k;
+    rp_set_num(S, "girl.cam.x", cx); rp_set_num(S, "girl.cam.y", cy); rp_set_num(S, "girl.cam.z", cz);
+    rp_set_num(view, "camera3d.eye[0]", cx); rp_set_num(view, "camera3d.eye[1]", cy); rp_set_num(view, "camera3d.eye[2]", cz);
+    rp_set_num(view, "camera3d.at[0]", x); rp_set_num(view, "camera3d.at[1]", 0); rp_set_num(view, "camera3d.at[2]", z);
+    rp_node *tag = rp_node_at(w, "/objects/hud/tag"), *title = rp_node_at(w, "/objects/hud/title");
+    double sx, sy;
+    bool seen = rp_project3d(w, "/objects/view", x, 1.98 + y, z, &sx, &sy);
+    if (tag) {
+        rp_set_num(tag, "transform.x", sx); rp_set_num(tag, "transform.y", sy - 22);
+        if (seen) rp_unset(tag, "hidden"); else rp_set_bool(tag, "hidden", true);
+    }
+    if (title) rp_set_str(title, "text[0]", f"frame {(int)rp_num(S, \"girl.frame\")}   arrows / WASD / IJKL: run, Z: jump, X: punch (kick in the air), Q / E: camera".data());
+}

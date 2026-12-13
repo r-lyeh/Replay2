@@ -1,0 +1,27 @@
+// hud: the gems taken, a word when the door's there, and one when it's been reached; the lens (a view2d) on
+// the player
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *rules = rp_node_at(w, "/data/rules");
+    if (!s || !rules) return;
+    char line[128];
+    long long got = rp_int(s, "round.gems"), total = rp_int(s, "round.total");
+    bool won = rp_bool(s, "round.won");
+    char vars[160];                                      // (the texts: assets/strings.loc, in the game's language)
+    snprintf(vars, sizeof vars, "{ name: '%s', got: %lld, total: %lld }", rp_has(s, "prefs.name") ? rp_str(s, "prefs.name") : "Hopper", got, total);
+    snprintf(line, sizeof line, "%s%s", rp_tr(w, "hud_gems", vars), total > 0 && got >= total && !won ? rp_tr(w, "door_open", "") : "");
+    if (rp_has(s, "prefs.hud") && !rp_bool(s, "prefs.hud")) line[0] = 0;
+    rp_node *score = rp_node_at(w, "/objects/hud/score");
+    if (score) rp_set_str(score, "text[0]", line);
+    rp_node *banner = rp_node_at(w, "/objects/hud/banner");
+    double again = rp_has(rules, "level.restart_after") ? rp_num(rules, "level.restart_after") : 5;
+    snprintf(vars, sizeof vars, "{ n: %d }", (int)fmax(1, ceil(again - rp_num(s, "round.time"))));
+    if (won) snprintf(line, sizeof line, "%s", rp_tr(w, "won", vars));
+    if (banner) rp_set_str(banner, "text[0]", won ? line : "");
+    rp_node *lens = rp_node_at(w, "/objects/hud/lens"), *me = rp_node_at(w, "/objects/player");
+    if (lens && me) { rp_set_num(lens, "view2d.x", rp_num(me, "transform.x")); rp_set_num(lens, "view2d.y", rp_num(me, "transform.y")); }
+    if (lens) rp_set_bool(lens, "hidden.on", rp_bool(s, "prefs.paused"));   // (not over the options menu)
+    rp_node *hint = rp_node_at(w, "/objects/hud/hint");
+    if (hint) rp_set_str(hint, "text[0]", rp_bool(s, "prefs.paused") ? "" : rp_num(s, "round.time") < 6 && !won && rp_int(s, "round.deaths") == 0 ? "arrows / A D: run   space: jump   O: options" : rp_tr(w, "hint", ""));
+}

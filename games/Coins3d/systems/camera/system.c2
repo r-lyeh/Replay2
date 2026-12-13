@@ -1,0 +1,12 @@
+// camera: follows the player from above and behind, smoothly (a little of the way each tick)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *v = rp_node_at(w, "/objects/view"), *p = rp_node_at(w, "/objects/view/player");
+    double px = rp_num(p, "transform3d.x"), pz = rp_num(p, "transform3d.z"), k = fmin(1, dt * 4);
+    double ax = rp_num(v, "camera3d.at[0]"), az = rp_num(v, "camera3d.at[2]");
+    ax += (px * 0.7 - ax) * k;
+    az += (pz * 0.6 - az) * k;
+    rp_set_num(v, "camera3d.at[0]", ax); rp_set_num(v, "camera3d.at[2]", az);
+    rp_set_num(v, "camera3d.eye[0]", ax); rp_set_num(v, "camera3d.eye[2]", az + 9);
+}

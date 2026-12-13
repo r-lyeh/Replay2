@@ -1,0 +1,60 @@
+// draw: the state is cells, the objects are pixels: a node a block under /entities/cells (spawned and removed as the
+// board changes; /entities is never saved): the board's, the piece's, its ghost (where it would land, dim) and the
+// next piece beside the well
+#import "replay"
+#import "blocks"
+
+static char shown[512][32];
+static int nshown;
+static void block(rp_world *w, const char *name, double x, double y, double size, int r, int g, int b) {
+    char path[64];
+    snprintf(path, sizeof path, "/entities/cells/%s", name);
+    rp_node *n = rp_node_at(w, path);
+    if (!n) n = rp_spawn(w, path, "{ rect: { fill: true } }");
+    rp_set_num(n, "rect.w", size); rp_set_num(n, "rect.h", size);
+    rp_set_num(n, "transform.x", x); rp_set_num(n, "transform.y", y);
+    rp_set_int(n, "color[0]", r); rp_set_int(n, "color[1]", g); rp_set_int(n, "color[2]", b); rp_set_int(n, "color[3]", 255);
+    if (nshown < 512) snprintf(shown[nshown++], 32, "%s", name);
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state"), *ru = rp_node_at(w, "/data/rules");
+    int cols = (int)rp_int(ru, "rules.cols"), rows = (int)rp_int(ru, "rules.rows");
+    double c = rp_num(ru, "rules.cell"), ox = (1 - cols) * c / 2, oy = (1 - rows) * c / 2;
+    const char *board = rp_str(s, "state.board");
+    nshown = 0;
+    for (int y = 0; y < rows; y++)
+        for (int x = 0; x < cols; x++) {
+            int k = blocks_at(board, cols, x, y);
+            if (k > 0) block(w, f"{x}_{y}".data(), ox + x * c, oy + y * c, c - 2, blocks_color(k, 0), blocks_color(k, 1), blocks_color(k, 2));
+        }
+    blocks_piece p;
+    blocks_get(s, &p);
+    int xy[8];
+    if (p.kind > 0 && !rp_bool(s, "state.over")) {
+        blocks_piece ghost = p;
+        while (blocks_fits(board, &ghost, cols, rows)) ghost.y++;
+        ghost.y--;
+        int n = blocks_cells(&ghost, xy);
+        for (int i = 0; i < n; i++) if (xy[i * 2 + 1] >= 0) block(w, f"ghost{i}".data(), ox + xy[i * 2] * c, oy + xy[i * 2 + 1] * c, c - 8, blocks_color(p.kind, 0) / 2, blocks_color(p.kind, 1) / 2, blocks_color(p.kind, 2) / 2);
+        n = blocks_cells(&p, xy);
+        for (int i = 0; i < n; i++) if (xy[i * 2 + 1] >= 0) block(w, f"piece{i}".data(), ox + xy[i * 2] * c, oy + xy[i * 2 + 1] * c, c - 2, blocks_color(p.kind, 0), blocks_color(p.kind, 1), blocks_color(p.kind, 2));
+    }
+    int nk = (int)rp_int(s, "state.next");
+    if (nk > 0) {
+        blocks_piece q = { nk, 0, 0, 0 };
+        int n = blocks_cells(&q, xy);
+        for (int i = 0; i < n; i++) block(w, f"next{i}".data(), 120 + xy[i * 2] * 14, -30 + xy[i * 2 + 1] * 14, 12, blocks_color(nk, 0), blocks_color(nk, 1), blocks_color(nk, 2));
+    }
+    rp_node *kids[512];
+    rp_node *cells = rp_node_at(w, "/entities/cells");
+    int nkids = cells ? rp_children(w, cells, kids, 512) : 0;
+    for (int i = 0; i < nkids; i++) {     // the rest: gone
+        const char *name = rp_name(kids[i]);
+        bool keep = false;
+        for (int j = 0; j < nshown && !keep; j++) keep = !strcmp(shown[j], name);
+        if (!keep) rp_remove(w, rp_path(kids[i]));
+    }
+    rp_node *well = rp_node_at(w, "/objects/well");
+    rp_set_num(well, "rect.w", cols * c + 4); rp_set_num(well, "rect.h", rows * c + 4);
+}

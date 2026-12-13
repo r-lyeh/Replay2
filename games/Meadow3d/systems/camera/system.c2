@@ -1,0 +1,14 @@
+// camera: round the meadow (left / right; a slow turn by itself), nearer or further (up / down)
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *s = rp_node_at(w, "/data/state");
+    double orbit = rp_num(s, "state.orbit"), dist = rp_num(s, "state.dist");
+    if (rp_key_down(w, "left", 0)) orbit -= dt * 0.8;
+    if (rp_key_down(w, "right", 0)) orbit += dt * 0.8;
+    if (rp_key_down(w, "up", 0)) dist = fmax(2, dist - dt * 4);
+    if (rp_key_down(w, "down", 0)) dist = fmin(20, dist + dt * 4);
+    orbit += dt * 0.05;
+    rp_set_num(s, "state.orbit", orbit); rp_set_num(s, "state.dist", dist);
+    rp_set_json(rp_node_at(w, "/objects/view"), "camera3d.eye", f"[{sin(orbit) * dist}, {1 + dist * 0.3}, {cos(orbit) * dist}]".data());
+}

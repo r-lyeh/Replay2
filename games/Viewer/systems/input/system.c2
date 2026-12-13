@@ -1,0 +1,17 @@
+// input: which keys are held (data: saved, rewound, replayed), and the toggles: W wireframe, space spin, R reset
+#import "replay"
+
+void on_key(rp_world *w, const char *key, bool down, int player) {
+    rp_node *in = rp_node_at(w, "/data/input"), *st = rp_node_at(w, "/data/state");
+    if (strchr(key, '.')) {}   // ("." can't be in a field's name: not kept)
+    else if (down) rp_set_bool(in, f"held.{key}".data(), true);
+    else rp_unset(in, f"held.{key}".data());
+    if (!down) return;
+    if (!strcmp(key, "w")) {
+        bool on = !rp_bool(st, "state.wire");
+        rp_set_bool(st, "state.wire", on);
+        rp_set_bool(rp_node_at(w, "/objects/view/model"), "mesh.wire", on);
+    }
+    if (!strcmp(key, "space")) rp_set_bool(st, "state.spin", !rp_bool(st, "state.spin"));
+    if (!strcmp(key, "r")) { rp_set_num(st, "state.yaw", 0.6); rp_set_num(st, "state.pitch", 0.35); rp_set_num(st, "state.dist", 4.5); }
+}

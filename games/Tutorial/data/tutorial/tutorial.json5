@@ -1,0 +1,14 @@
+{
+  steps: [
+    ["play", "play"],
+    ["walk", "game"],
+    ["pick", "tree"],
+    ["bright", "props"],
+    ["pulse", "props"],
+    ["rewind", "timeline"],
+    ["code", "tree"],
+    ["speed", "code"],
+    ["run", "play"],
+    ["done", ""],
+  ],
+}

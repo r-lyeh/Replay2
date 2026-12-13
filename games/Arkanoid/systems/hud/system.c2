@@ -1,0 +1,13 @@
+// hud: the score, the lives, a word at the end
+#import "replay"
+
+void tick(rp_world *w, double dt) {
+    rp_node *g = rp_node_at(w, "/data/game");
+    rp_set_str(rp_node_at(w, "/objects/hud/score"), "text.value", f"Score: {rp_int(g, \"game.score\")}".data());
+    rp_set_str(rp_node_at(w, "/objects/hud/lives"), "text.value", f"Lives: {rp_int(g, \"game.lives\")}".data());
+    rp_node *m = rp_node_at(w, "/objects/hud/message");
+    if (rp_bool(g, "game.over")) {
+        rp_unset(m, "hidden");
+        rp_set_str(m, "text.value", rp_int(g, "game.bricks") <= 0 ? "You win!" : "Game over");
+    } else rp_set_bool(m, "hidden", true);
+}

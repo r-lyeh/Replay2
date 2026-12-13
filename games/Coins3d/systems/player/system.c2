@@ -1,0 +1,56 @@
+// player: the cube, moved by WASD / arrows (accelerates, slides to a stop), kept in the arena. After a hit: back
+// to its start, blinking while safe. And R: everything back to the start.
+#import "replay"
+
+static bool held(rp_node *in, const char *a, const char *b) { return rp_bool(in, f"held.{a}".data()) || rp_bool(in, f"held.{b}".data()); }
+
+static void restart(rp_world *w, rp_node *st, rp_node *rules) {
+    rp_set_int(st, "state.score", 0);
+    rp_set_int(st, "state.lives", rp_int(rules, "rules.lives"));
+    rp_set_bool(st, "state.over", false);
+    rp_set_bool(st, "state.won", false);
+    rp_set_num(st, "state.time", 0);
+    rp_node *ns[64];
+    int n = rp_select(w, "/objects/view/coins/*", ns, 64);
+    for (int i = 0; i < n; i++) { rp_set_bool(ns[i], "coin.got", false); rp_unset(ns[i], "hidden"); }
+    n = rp_select(w, "/objects/view/balls/*", ns, 64);
+    for (int i = 0; i < n; i++) {
+        rp_set_num(ns[i], "transform3d.x", rp_num(ns[i], "ball.x0")); rp_set_num(ns[i], "transform3d.z", rp_num(ns[i], "ball.z0"));
+        rp_set_num(ns[i], "ball.vx", rp_num(ns[i], "ball.vx0")); rp_set_num(ns[i], "ball.vz", rp_num(ns[i], "ball.vz0"));
+    }
+    rp_node *p = rp_node_at(w, "/objects/view/player");
+    rp_set_num(p, "transform3d.x", rp_num(p, "player.x0")); rp_set_num(p, "transform3d.z", rp_num(p, "player.z0"));
+    rp_set_num(p, "player.vx", 0); rp_set_num(p, "player.vz", 0); rp_set_num(p, "player.safe", 0);
+    rp_unset(p, "hidden");
+}
+
+void tick(rp_world *w, double dt) {
+    rp_node *st = rp_node_at(w, "/data/state"), *rules = rp_node_at(w, "/data/rules"), *in = rp_node_at(w, "/data/input/p1");
+    rp_node *p = rp_node_at(w, "/objects/view/player");
+    if (rp_bool(st, "state.restart")) { rp_set_bool(st, "state.restart", false); restart(w, st, rules); }
+    if (rp_bool(st, "state.over")) return;
+    rp_set_num(st, "state.time", rp_num(st, "state.time") + dt);
+    double ax = 0, az = 0;
+    if (held(in, "a", "left")) ax -= 1;
+    if (held(in, "d", "right")) ax += 1;
+    if (held(in, "w", "up")) az -= 1;
+    if (held(in, "s", "down")) az += 1;
+    double l = sqrt(ax * ax + az * az);
+    if (l > 0) { ax /= l; az /= l; }
+    double vx = rp_num(p, "player.vx"), vz = rp_num(p, "player.vz");
+    double acc = rp_num(rules, "rules.accel"), drag = rp_num(rules, "rules.drag"), top = rp_num(rules, "rules.speed");
+    vx += (ax * acc - vx * drag) * dt;
+    vz += (az * acc - vz * drag) * dt;
+    double v = sqrt(vx * vx + vz * vz);
+    if (v > top) { vx *= top / v; vz *= top / v; }
+    double lim = rp_num(rules, "rules.arena") - rp_num(rules, "rules.player_r");
+    double x = rp_num(p, "transform3d.x") + vx * dt, z = rp_num(p, "transform3d.z") + vz * dt;
+    if (x < -lim || x > lim) { x = fmax(-lim, fmin(lim, x)); vx = 0; }
+    if (z < -lim || z > lim) { z = fmax(-lim, fmin(lim, z)); vz = 0; }
+    rp_set_num(p, "transform3d.x", x); rp_set_num(p, "transform3d.z", z);
+    rp_set_num(p, "player.vx", vx); rp_set_num(p, "player.vz", vz);
+    rp_set_num(p, "transform3d.ry", rp_num(p, "transform3d.ry") + (vx - vz) * dt * 0.5);   // (a little roll as it goes)
+    double safe = fmax(0, rp_num(p, "player.safe") - dt);
+    rp_set_num(p, "player.safe", safe);
+    if (safe > 0 && fmod(safe, 0.2) < 0.1) rp_set_bool(p, "hidden", true); else rp_unset(p, "hidden");
+}
